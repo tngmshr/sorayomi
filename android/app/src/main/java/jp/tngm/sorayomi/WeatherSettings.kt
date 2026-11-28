@@ -1,0 +1,74 @@
+package jp.tngm.sorayomi
+
+import android.content.Context
+import org.json.JSONObject
+import java.time.LocalTime
+
+internal data class WeatherPlace(
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val office: String?,
+    val class10: String?,
+    val code: String?,
+) {
+    val key: String get() = "$lat,$lon"
+
+    fun toJson() = JSONObject().put("name", name).put("lat", lat).put("lon", lon)
+        .put("office", office).put("class10", class10).put("code", code)
+
+    companion object {
+        fun fromJson(json: JSONObject): WeatherPlace {
+            val name = json.optString("name").trim()
+            val lat = json.optDouble("lat")
+            val lon = json.optDouble("lon")
+            require(name.isNotEmpty() && name.length <= 200 && lat in -90.0..90.0 && lon in -180.0..180.0)
+            fun code(key: String, length: Int) = json.optString(key).takeIf {
+                it.length == length && it.all { digit -> digit in '0'..'9' }
+            }
+            return WeatherPlace(name, lat, lon, code("office", 6), code("class10", 6), code("code", 7))
+        }
+    }
+}
+
+internal data class WeatherSettings(
+    val warnings: Boolean,
+    val rain: Boolean,
+    val morning: Boolean,
+    val morningTime: LocalTime,
+) {
+    val enabled: Boolean get() = warnings || rain || morning
+
+    fun toJson() = JSONObject().put("warnings", warnings).put("rain", rain).put("morning", morning)
+        .put("morningTime", morningTime.toString())
+
+    companion object {
+        fun fromJson(json: JSONObject) = WeatherSettings(
+            json.getBoolean("warnings"), json.getBoolean("rain"), json.getBoolean("morning"),
+            LocalTime.parse(json.getString("morningTime").also { require(it.matches(Regex("[0-9]{2}:[0-9]{2}"))) })
+        )
+    }
+}
+
+internal class WeatherState(context: Context) {
+    val prefs = context.getSharedPreferences("weather", Context.MODE_PRIVATE)
+    val settings: WeatherSettings
+        get() = prefs.getString("settings", null)?.let { WeatherSettings.fromJson(JSONObject(it)) }
+            ?: WeatherSettings(false, false, false, LocalTime.of(7, 0))
+    val place: WeatherPlace?
+        get() = prefs.getString("place", null)?.let { WeatherPlace.fromJson(JSONObject(it)) }
+
+    fun savePlace(place: WeatherPlace?) {
+        val edit = prefs.edit().putString("place", place?.toJson()?.toString())
+        if (place?.key != this.place?.key) edit.remove("widgetForecast").remove("widgetAt")
+        edit.apply()
+    }
+
+    fun saveSettings(settings: WeatherSettings) {
+        prefs.edit().putString("settings", settings.toJson().toString()).apply()
+    }
+
+    companion object {
+        val lock = Any()
+    }
+}

@@ -28,8 +28,8 @@ android {
         applicationId = "jp.tngm.sorayomi"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10300
-        versionName = "1.3.0"
+        versionCode = 10400
+        versionName = "1.4.0"
     }
 
     val releaseSigning = if (keyFile.isFile) {
@@ -69,4 +69,5 @@ tasks.named("preBuild") {
 dependencies {
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.work:work-runtime:2.11.2")
 }

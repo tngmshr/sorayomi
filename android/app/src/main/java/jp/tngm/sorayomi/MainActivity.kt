@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -23,10 +25,12 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
 class MainActivity : ComponentActivity() {
@@ -35,6 +39,13 @@ class MainActivity : ComponentActivity() {
     private val locationCallbacks = mutableListOf<Pair<String, GeolocationPermissions.Callback>>()
     private val popups = mutableSetOf<WebView>()
     private var checkingBack = false
+    private var askingNotifications = false
+    private var notificationPermission: String? = null
+    private val weatherState by lazy { WeatherState(applicationContext) }
+    private val requestNotificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askingNotifications = false
+        updateNotificationPermission()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +65,7 @@ class MainActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         setContentView(root)
+        WeatherNotifications.createChannels(this)
         configureWebView()
         applyTheme()
         webView.loadUrl(APP_URL)
@@ -155,6 +167,38 @@ class MainActivity : ComponentActivity() {
         checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    override fun onResume() {
+        super.onResume()
+        updateNotificationPermission()
+    }
+
+    private fun notificationPermissionState(): String {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return if (weatherState.prefs.getBoolean("notificationAsked", false)) "denied" else "required"
+        }
+        return if (getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()) "granted" else "blocked"
+    }
+
+    private fun updateNotificationPermission() {
+        val current = notificationPermissionState()
+        if (current != notificationPermission && current == "granted" && weatherState.settings.enabled) {
+            synchronized(WeatherState.lock) { WeatherWork.configure(this, refresh = true) }
+        }
+        notificationPermission = current
+        if (isAppDocument(webView.url?.let(Uri::parse))) {
+            webView.evaluateJavascript("window.sorayomiNotificationPermissionChanged?.()", null)
+        }
+    }
+
+    private fun requestWeatherNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || askingNotifications ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        askingNotifications = true
+        weatherState.prefs.edit().putBoolean("notificationAsked", true).apply()
+        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private fun externalPopup(): WebView {
         val popup = WebView(this)
         popups += popup
@@ -195,6 +239,7 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         applyTheme()
         ViewCompat.requestApplyInsets(root)
+        synchronized(WeatherState.lock) { WeatherWidget.render(this) }
     }
 
     private fun applyTheme() {
@@ -239,6 +284,56 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun appVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun setDefaultPlace(payload: String): Boolean {
+            if (payload.length > 4096) return false
+            val place = if (payload == "null") null else
+                runCatching { WeatherPlace.fromJson(JSONObject(payload)) }.getOrNull() ?: return false
+            synchronized(WeatherState.lock) {
+                if (place != weatherState.place) weatherState.savePlace(place)
+                WeatherWidget.render(this@MainActivity)
+                WeatherWork.configure(this@MainActivity, refresh = true)
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun getWeatherSettings(): String = weatherState.settings.toJson()
+            .put("permission", notificationPermissionState()).toString()
+
+        @JavascriptInterface
+        fun setWeatherSettings(payload: String): Boolean {
+            if (payload.length > 1024) return false
+            val next = runCatching { WeatherSettings.fromJson(JSONObject(payload)) }.getOrNull() ?: return false
+            val enabled = synchronized(WeatherState.lock) {
+                val before = weatherState.settings
+                if (before == next) return true
+                weatherState.saveSettings(next)
+                WeatherWork.configure(this@MainActivity, refresh = next.enabled)
+                (next.warnings && !before.warnings) || (next.rain && !before.rain) || (next.morning && !before.morning)
+            }
+            if (enabled) runOnUiThread {
+                if (!isFinishing && !isDestroyed) requestWeatherNotifications()
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun openNotificationSettings() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            }
+        }
+
+        @JavascriptInterface
+        fun refreshWeatherWidget(): String = synchronized(WeatherState.lock) {
+            if (weatherState.place == null) return@synchronized "noPlace"
+            if (!WeatherWidget.hasWidgets(this@MainActivity)) return@synchronized "noWidget"
+            WeatherWork.enqueueRefresh(this@MainActivity)
+            "queued"
+        }
     }
 
     private fun isAppOrigin(uri: Uri?): Boolean =
@@ -258,7 +353,7 @@ class MainActivity : ComponentActivity() {
         const val PAGE_POLICY = "base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; " +
             "script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js; " +
             "connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com " +
-            "https://www.jma.go.jp https://mreversegeocoder.gsi.go.jp https://msearch.gsi.go.jp; " +
+            "https://www.jma.go.jp https://mreversegeocoder.gsi.go.jp https://msearch.gsi.go.jp https://api.github.com; " +
             "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css; " +
             "img-src 'self' data: https://www.jma.go.jp https://cyberjapandata.gsi.go.jp https://cdnjs.cloudflare.com"
     }

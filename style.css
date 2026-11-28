@@ -140,6 +140,14 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
 .warn .go { margin-left: auto; color: var(--sub); }
 .warn-none { font-size: .85rem; color: var(--sub); }
 .warn-none a { color: var(--sub); }
+.warnings-quiet .warn-none a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main:is([data-view="hourly"], [data-view="week"]) .warnings-quiet > :not(.warn-none) { display: none; }
+.android-release {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 12px; padding: 4px 8px 4px 12px; border-radius: 10px;
+  background: var(--accent-soft); font-size: .85rem;
+}
+.android-release button { flex-shrink: 0; }
 .warning-headlines summary { font-weight: 600; font-size: .9rem; }
 .warning-headlines ul { margin: 0; padding-left: 1.25em; font-size: .85rem; }
 .warning-headlines li + li { margin-top: 8px; }
@@ -241,20 +249,28 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 
 .hourly .day { font-size: .9rem; color: var(--sub); font-weight: 600; margin: 14px 0 6px; }
 .hourly .day:first-child { margin-top: 0; }
+.hrow, .hhead {
+  display: grid; grid-template-columns: 2.45rem minmax(0, 1fr) 2.45rem 2.45rem 3.25rem 3.8rem;
+  align-items: center; gap: 4px; padding-inline: 8px;
+}
 .hrow {
-  display: grid; grid-template-columns: 3.2em 2.2em 1fr 3.6em 4.4em 3.6em; align-items: center; gap: 6px;
-  background: var(--card); padding: 8px 12px; border-bottom: 1px solid var(--line);
+  background: var(--card); padding-block: 8px; border-bottom: 1px solid var(--line); font-size: .85rem;
 }
 .hrow:first-of-type { border-radius: 12px 12px 0 0; }
 .hrow .t { font-weight: 600; }
-.hrow .i { font-size: 1.4rem; }
-.hrow .w { font-size: .85rem; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hrow .tp { font-weight: 700; text-align: right; }
-.hrow .p { color: var(--rain); text-align: right; font-size: .9rem; }
-.hrow .wd { color: var(--sub); text-align: right; font-size: .85rem; }
+.hrow .hnow { display: none; }
+.hrow .weather { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.hrow .i { font-size: 1.2rem; }
+.hrow .w { color: var(--sub); overflow-wrap: anywhere; line-height: 1.15; }
+.hrow .tp { font-weight: 700; }
+.hrow .p, .hrow .mm { color: var(--rain); white-space: nowrap; }
+.hrow .wd { color: var(--sub); }
+.hrow .wd small { display: block; white-space: nowrap; }
 .hrow.rainy { background: linear-gradient(90deg, var(--accent-soft), var(--card) 70%); }
-.hhead { display: grid; grid-template-columns: 3.2em 2.2em 1fr 3.6em 4.4em 3.6em; gap: 6px; padding: 0 12px 4px; font-size: .72rem; color: var(--sub); }
-.hhead span:nth-child(n+4) { text-align: right; }
+.hrow[aria-current="time"] { box-shadow: inset 3px 0 var(--accent); background: var(--accent-soft); }
+.hrow[aria-current="time"] .hnow { display: block; color: var(--accent); }
+.hhead { padding-bottom: 4px; font-size: .72rem; line-height: 1.15; color: var(--sub); }
+:is(.hrow, .hhead) > span:nth-child(n+3) { text-align: right; }
 
 .week { display: grid; gap: 8px; }
 .week-card { min-width: 0; background: var(--card); border-radius: 12px; }
@@ -398,11 +414,11 @@ button:disabled { cursor: default; opacity: .45; }
 .share-choices input { width: 18px; height: 18px; flex: 0 0 auto; accent-color: var(--accent); }
 .share-caution, #sharePlaceStatus { margin: 8px 0 0; font-size: .85rem; color: var(--sub); }
 
-@media (max-width: 479px) {
-  /* スマホ幅では天気の文字を省き、絵で見せる */
-  .hrow, .hhead { grid-template-columns: 3em 2.2em 1fr 4.4em 3.4em; }
-  .hrow .w, .hhead span:nth-child(3) { display: none; }
-}
+.android-weather-form { display: grid; }
+.android-weather-form label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.android-weather-form input { accent-color: var(--accent); }
+.android-weather-form input[type="checkbox"] { width: 1.15em; height: 1.15em; }
+.morning-time input { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
 @media (min-width: 540px) {
   .life-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

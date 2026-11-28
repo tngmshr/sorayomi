@@ -26,6 +26,10 @@
 <main id="main">
   <p id="refreshStatus" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
   <p id="offlineStatus" class="offline-status" role="status" hidden></p>
+  <aside id="androidRelease" class="android-release" aria-label="アプリの更新案内" hidden>
+    <a id="androidReleaseLink" target="_blank" rel="noopener"></a>
+    <button id="androidReleaseDismiss" type="button" class="small-btn">今はしない</button>
+  </aside>
   <section id="importCard" class="message import-card" aria-labelledby="importTitle" hidden>
     <h2 id="importTitle"></h2>
     <p id="importDetails" hidden></p>
@@ -117,7 +121,7 @@
   <footer class="credits">
     <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図・地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
     <p>登録不要・広告なし。地点は この端末の中だけに保存されます。防災の判断は必ず気象庁・自治体の発表で確認してください。</p>
-    <p><button id="shareBtn" class="link-btn" aria-label="このアプリのリンクを共有">このアプリを人に教える</button> <span id="appVersion" class="version">v1.3.0</span></p>
+    <p><button id="shareBtn" class="link-btn" aria-label="このアプリのリンクを共有">このアプリを人に教える</button> <span id="appVersion" class="version">v1.4.0</span></p>
   </footer>
 </main>
 
@@ -142,6 +146,26 @@
   </form>
   <ul id="searchResults" class="search-results"></ul>
   <button type="button" id="openSharePlaces" class="small-btn share-places" aria-label="地点を共有">地点を共有</button>
+  <button type="button" id="androidSettingsBtn" class="small-btn share-places" aria-haspopup="dialog" hidden>通知とウィジェット</button>
+</dialog>
+
+<dialog id="androidSettings" class="dlg compact-dlg" aria-labelledby="androidSettingsTitle">
+  <div class="dlg-head">
+    <h2 id="androidSettingsTitle">通知とウィジェット</h2>
+    <button id="androidSettingsClose" type="button" class="icon-btn" aria-label="閉じる">✕</button>
+  </div>
+  <p id="androidWeatherPlace" class="inline-status"></p>
+  <form id="androidWeatherForm" class="android-weather-form">
+    <label><input id="notify-warnings" type="checkbox"> 警報・注意報</label>
+    <label><input id="notify-rain" type="checkbox"> 1時間以内に雨</label>
+    <label><input id="notify-morning" type="checkbox"> 朝の天気</label>
+    <label class="morning-time">朝の通知時刻 <input id="morningTime" type="time" value="07:00" required></label>
+  </form>
+  <p id="notificationPermission" class="inline-status" role="status"></p>
+  <button id="notificationSystemSettings" type="button" class="small-btn" hidden>端末の通知設定を開く</button>
+  <p><button id="widgetUpdate" type="button" class="small-btn">ウィジェットを今すぐ更新</button></p>
+  <p id="widgetUpdateStatus" class="inline-status" role="status"></p>
+  <p>アプリの版 <span id="androidVersion" class="version"></span></p>
 </dialog>
 
 <dialog id="placeEditDlg" class="dlg compact-dlg" aria-labelledby="placeEditTitle">

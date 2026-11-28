@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const STALE_MS = 10 * 60 * 1000;
 const RADAR_REFRESH_MS = 5 * 60 * 1000;
 const CHART_STEP = 57;
@@ -96,7 +96,7 @@ async function fetchForecast(p) {
   const q = new URLSearchParams({
     latitude: p.lat.toFixed(4), longitude: p.lon.toFixed(4), timezone: 'auto', forecast_days: '8', past_days: '1', wind_speed_unit: 'ms',
     current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation,is_day',
-    hourly: 'temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,is_day,relative_humidity_2m',
+    hourly: 'temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day,relative_humidity_2m',
     daily: 'weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,sunshine_duration,uv_index_max,wind_speed_10m_max',
     minutely_15: 'precipitation',
     forecast_minutely_15: '11',
@@ -131,22 +131,35 @@ function loadAreaJson() {
 function jmaForecastArea(area, code) {
   let parent = area.class20s[code]?.parent, class10 = null;
   for (let i = 0; i < 4 && parent; i++) {
-    if (area.offices[parent]) return { office: parent, class10 };
+    if (area.offices[parent]) return { office: parent, class10, officeName: area.offices[parent].name };
     if (area.class10s[parent]) class10 = parent;
     parent = (area.class15s[parent] || area.class10s[parent])?.parent;
   }
   return null;
 }
 
-async function resolveJma(p) {
+const jmaRequests = new WeakMap();
+function resolveJma(p) {
   const key = locationKey(p);
+  const inFlight = jmaRequests.get(p);
+  if (inFlight?.key === key) return inFlight.promise;
+  const promise = resolveJmaArea(p, key).finally(() => {
+    if (jmaRequests.get(p)?.promise === promise) jmaRequests.delete(p);
+  });
+  jmaRequests.set(p, { key, promise });
+  return promise;
+}
+
+async function resolveJmaArea(p, key) {
   // false（対象外）は v1.1.0 で政令市の照合を直したため保存値を使わず引き直す
   if (p.jma && p.jmaFor === key) {
-    if (p.jma && p.jma.class10 === undefined) {
+    if (p.jma.class10 === undefined || !p.jma.officeName) {
       // v1.0.0 で保存した市町村コードから一次細分区域を補う
       const area = await loadAreaJson().catch(() => null);
       if (area && key === p.jmaFor) {
-        p.jma.class10 = jmaForecastArea(area, p.jma.code)?.class10 ?? null;
+        const district = jmaForecastArea(area, p.jma.code);
+        p.jma.class10 = district?.class10 ?? p.jma.class10 ?? null;
+        p.jma.officeName = district?.officeName ?? area.offices[p.jma.office]?.name;
         savePlaces();
       }
     }
@@ -763,15 +776,33 @@ function renderHourly(h, i0) {
     const dayKey = `${t.m}/${t.d}`;
     if (dayKey !== lastDay) {
       if (lastDay) html += '</div>';
-      html += `<div class="day">${t.m}月${t.d}日（${DOW[t.dow]}）</div><div class="hhead"><span>時刻</span><span></span><span>天気</span><span>気温</span><span>降水</span><span>風</span></div><div>`;
+      html += `<div class="day">${t.m}月${t.d}日（${DOW[t.dow]}）</div><div class="hhead"><span>時刻</span><span>天気</span><span>気温</span><span>降水<br>確率</span><span>降水量</span><span>風</span></div><div>`;
       lastDay = dayKey;
     }
     const ww = wx(h.weather_code[i], h.is_day[i] === 0);
-    const prob = h.precipitation_probability[i] ?? 0;
-    const mm = h.precipitation[i] ?? 0;
-    html += `<div class="hrow${prob >= 50 || mm >= 0.5 ? ' rainy' : ''}"><span class="t">${t.hh}時</span><span class="i">${ww.icon}</span><span class="w">${ww.label}</span><span class="tp">${r0(h.temperature_2m[i])}°</span><span class="p">${prob}%${mm >= 0.1 ? `<br><small>${r1(mm)}mm</small>` : ''}</span><span class="wd">${r1(h.wind_speed_10m[i])}m</span></div>`;
+    const prob = h.precipitation_probability[i], mm = h.precipitation[i];
+    const direction = h.wind_direction_10m?.[i], speed = h.wind_speed_10m[i];
+    html += `<div class="hrow${prob >= 50 || mm >= 0.5 ? ' rainy' : ''}" data-hour="${esc(h.time[i].slice(0, 13))}">
+      <span class="t">${t.hh}時<small class="hnow">現在</small></span>
+      <span class="weather"><span class="i" aria-hidden="true">${ww.icon}</span><span class="w">${ww.label}</span></span>
+      <span class="tp">${r0(h.temperature_2m[i])}°</span><span class="p">${percent(prob)}</span>
+      <span class="mm">${mm > 0 ? `${r1(mm)}<small> mm</small>` : '—'}</span>
+      <span class="wd">${Number.isFinite(direction) ? windDir(direction) : '—'}<small>${Number.isFinite(speed) ? `${r1(speed)} m/s` : '—'}</small></span></div>`;
   }
   $('hourlyList').innerHTML = html + (lastDay ? '</div>' : '');
+  markCurrentHour(state.forecast);
+}
+
+function markCurrentHour(f) {
+  if (!f) return;
+  const hour = Number.isFinite(f.utc_offset_seconds)
+    ? new Date(Date.now() + f.utc_offset_seconds * 1000).toISOString().slice(0, 13)
+    : f.current.time.slice(0, 13);
+  const rows = $('hourlyList');
+  const previous = rows.querySelector('[aria-current="time"]');
+  if (previous?.dataset.hour === hour) return;
+  previous?.removeAttribute('aria-current');
+  rows.querySelector(`[data-hour="${hour}"]`)?.setAttribute('aria-current', 'time');
 }
 
 function renderWeek(d, h, today) {
@@ -866,6 +897,7 @@ function renderWarnings() {
   const w = state.warnings;
   const error = state.sources.warnings === 'error';
   const feedback = sourceNotice('warnings');
+  box.classList.remove('warnings-quiet');
   if (!w) {
     box.hidden = !feedback;
     box.innerHTML = feedback ? `<div class="jma-card"><h2 class="source-heading">警報・注意報</h2>${feedback}
@@ -879,18 +911,22 @@ function renderWarnings() {
   const when = jmaTime(w.reportDatetime);
   const notice = state.cachedWarnings ? '<div class="warn-cache">保存済みの警報・注意報です。最新の発表は気象庁で確認してください。</div>' : '';
   const status = state.cachedWarnings ? '保存時点で発表なし' : '警報・注意報は出ていません';
-  const empty = w.list.some((k) => !INACTIVE.includes(k.status)) ? '' :
-    `<div class="warn-none">${esc(w.area.name)}：${status}${when ? `（${when}）` : ''} <a class="source-link" href="${link}" target="_blank" rel="noopener">警報・注意報の詳細</a></div>`;
-  const rows = w.list.map((k) =>
+  const quiet = !w.list.some((k) => !INACTIVE.includes(k.status));
+  box.classList.toggle('warnings-quiet', quiet);
+  const empty = quiet ?
+    `<div class="warn-none"><a href="${link}" target="_blank" rel="noopener" title="${esc(when)}">${esc(w.area.name)}：${status}</a></div>` : '';
+  const renderRows = (list) => list.map((k) =>
     `<a class="warn ${INACTIVE.includes(k.status) ? 'warn-inactive' : `lv${k.level / 10}`}" href="${link}" target="_blank" rel="noopener">
       <div><b>${esc(k.name)}</b><small>${[w.area.name, k.status, jmaTime(k.at ?? w.reportDatetime)].filter(Boolean).map(esc).join('・')}</small>
       ${k.details?.length ? `<small>${k.details.map(esc).join(' ／ ')}</small>` : ''}</div><span class="go" aria-hidden="true">›</span></a>`
   ).join('');
+  const inactive = quiet ? renderRows(w.list) : '';
+  const rows = quiet ? (inactive && `<details class="jma-card warning-headlines"><summary>この地点で解除された発表（${w.list.length}件）</summary>${inactive}</details>`) : renderRows(w.list);
   const open = $('warningHeadlines')?.open;
   const headlines = w.headlines?.length ? `<details class="jma-card warning-headlines" id="warningHeadlines"${open ? ' open' : ''}>
-    <summary>発表中の警報・注意報の見出し（${w.headlines.length}件）</summary>
+    <summary>${esc(w.area.officeName ? w.area.officeName + 'の発表' : '府県予報区全体の発表')}（${w.headlines.length}件）</summary>
     <ul>${w.headlines.map(({ text, at }) => `<li><time datetime="${esc(at)}">${jmaTime(at)}</time>${esc(text)}</li>`).join('')}</ul></details>` : '';
-  box.innerHTML = notice + empty + rows + headlines + retry;
+  box.innerHTML = (quiet ? '' : notice) + empty + rows + headlines + retry;
 }
 
 function jmaTime(value) {
@@ -1282,6 +1318,7 @@ function savePlaces() {
   store.set('places', state.places);
   store.set('currentId', state.currentId);
   store.set('defaultId', state.defaultId);
+  syncAndroidPlace();
 }
 function selectPlace(id, locate = true) {
   const changed = state.currentId !== id;
@@ -1847,6 +1884,7 @@ async function openRadar() {
 }
 
 function setView(v) {
+  $('main').dataset.view = v;
   state.view = v; store.set('view', v);
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
   document.querySelectorAll('.tabs button').forEach((b) => {
@@ -1862,6 +1900,122 @@ function setView(v) {
 }
 
 /* ---------- 起動 ---------- */
+let androidPlaceSent, androidAreaLookup;
+function androidDefaultPlace() {
+  return state.places.find((p) => p.id === state.defaultId)
+    ?? state.places.find((p) => !p.geo && validCoordinates(p));
+}
+
+function syncAndroidPlace() {
+  if (!ANDROID?.setDefaultPlace) return;
+  const p = androidDefaultPlace();
+  const key = validCoordinates(p) ? locationKey(p) : null;
+  const area = key && p.jmaFor === key ? p.jma : null;
+  const payload = JSON.stringify(key ? {
+    name: p.name, lat: Number(p.lat.toFixed(4)), lon: Number(p.lon.toFixed(4)),
+    office: area?.office, class10: area?.class10, code: area?.code,
+  } : null);
+  if (payload !== androidPlaceSent && ANDROID.setDefaultPlace(payload)) androidPlaceSent = payload;
+  if (key && p.jmaFor !== key && navigator.onLine !== false
+      && !(androidAreaLookup?.p === p && androidAreaLookup.key === key)) {
+    const lookup = { p, key };
+    androidAreaLookup = lookup;
+    resolveJma(p).catch(() => {}).finally(() => {
+      if (androidAreaLookup === lookup) androidAreaLookup = null;
+    });
+  }
+}
+
+const NOTIFICATION_SWITCHES = ['warnings', 'rain', 'morning'];
+function renderAndroidSettings() {
+  const settings = JSON.parse(ANDROID.getWeatherSettings());
+  for (const name of NOTIFICATION_SWITCHES) $(`notify-${name}`).checked = settings[name];
+  $('morningTime').value = settings.morningTime;
+  const place = androidDefaultPlace();
+  $('androidWeatherPlace').textContent = validCoordinates(place)
+    ? `起動時の地点：${place.name}` : '地点の管理で天気を表示する地点を登録してください。';
+  $('notificationPermission').textContent = {
+    granted: '端末の通知：許可されています',
+    required: '端末の通知：通知を入にすると許可を確認します',
+    denied: '端末の通知：許可されていません',
+    blocked: '端末の通知：端末の設定で無効になっています',
+  }[settings.permission];
+  $('notificationSystemSettings').hidden = !['denied', 'blocked'].includes(settings.permission);
+}
+
+function isNewerVersion(tag, installed) {
+  const parts = (version) => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number);
+  const next = parts(tag), current = parts(installed);
+  if (!next?.every(Number.isSafeInteger) || !current?.every(Number.isSafeInteger)) return false;
+  const firstDifference = next.findIndex((number, i) => number !== current[i]);
+  return firstDifference >= 0 && next[firstDifference] > current[firstDifference];
+}
+
+async function showAndroidRelease(installed) {
+  const day = new Date().toDateString();
+  let check = store.get('androidRelease', null);
+  if (check?.day !== day) {
+    check = { day };
+    store.set('androidRelease', check);
+    try {
+      const data = await getJSON('https://api.github.com/repos/tngmshr/sorayomi/releases/latest', 7000);
+      if (/^v?\d+\.\d+\.\d+$/.test(data.tag_name)) {
+        const url = new URL(data.html_url);
+        if (url.origin === 'https://github.com' && !url.username && !url.password
+            && url.pathname === '/tngmshr/sorayomi/releases/tag/' + data.tag_name) {
+          check.release = { version: data.tag_name.replace(/^v/, ''), url: url.href };
+          store.set('androidRelease', check);
+        }
+      }
+    } catch {}
+  }
+  const release = check.release;
+  const dismissed = store.get('androidReleaseDismissed', []);
+  if (!release || !isNewerVersion(release.version, installed) || dismissed.includes(release.version)) return;
+  $('androidReleaseLink').href = release.url;
+  $('androidReleaseLink').textContent = `新しい版 v${release.version} があります（ダウンロード）`;
+  $('androidReleaseDismiss').onclick = () => {
+    store.set('androidReleaseDismissed', [...dismissed, release.version]);
+    $('androidRelease').hidden = true;
+  };
+  $('androidRelease').hidden = false;
+}
+
+function bootAndroid() {
+  if (!ANDROID?.getWeatherSettings) return;
+  const version = ANDROID.appVersion();
+  $('appVersion').textContent = $('androidVersion').textContent = 'v' + version;
+  $('androidSettingsBtn').hidden = false;
+  $('androidSettingsBtn').addEventListener('click', () => {
+    renderAndroidSettings();
+    $('widgetUpdateStatus').textContent = '';
+    $('placeDlg').close();
+    $('androidSettings').showModal();
+  });
+  $('androidSettingsClose').addEventListener('click', () => $('androidSettings').close());
+  $('androidSettings').addEventListener('close', () => $('placeBtn').focus());
+  $('androidWeatherForm').addEventListener('submit', (e) => e.preventDefault());
+  $('androidWeatherForm').addEventListener('change', () => {
+    const settings = Object.fromEntries(NOTIFICATION_SWITCHES.map((name) => [name, $(`notify-${name}`).checked]));
+    settings.morningTime = $('morningTime').value;
+    ANDROID.setWeatherSettings(JSON.stringify(settings));
+    renderAndroidSettings();
+  });
+  $('notificationSystemSettings').addEventListener('click', () => ANDROID.openNotificationSettings());
+  $('widgetUpdate').addEventListener('click', () => {
+    $('widgetUpdateStatus').textContent = {
+      queued: 'ウィジェットの更新を予約しました。',
+      noWidget: 'ホーム画面にそらよみのウィジェットを追加してください。',
+      noPlace: '地点の管理で地点を登録してください。',
+    }[ANDROID.refreshWeatherWidget()];
+  });
+  window.sorayomiNotificationPermissionChanged = () => {
+    if ($('androidSettings').open) renderAndroidSettings();
+  };
+  syncAndroidPlace();
+  showAndroidRelease(version);
+}
+
 window.sorayomiBack = () => {
   const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
   if (!dialog) return false;
@@ -1890,6 +2044,7 @@ function boot() {
   $('placeBtn').addEventListener('click', openPlaces);
   $('placeClose').addEventListener('click', () => $('placeDlg').close());
   $('refreshBtn').addEventListener('click', () => {
+    syncAndroidPlace();
     refresh(true);
     if (state.view === 'radar') {
       if (radar.map) radar.update(true);
@@ -1974,6 +2129,8 @@ function boot() {
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
+      syncAndroidPlace();
+      markCurrentHour(state.forecast);
       refresh(false);
       if (state.view === 'radar') radar.activate();
     } else radar.deactivate();
@@ -1997,6 +2154,7 @@ function boot() {
     else if (!$('message').querySelector('[data-retry]')) refresh(true);
   });
   window.addEventListener('online', () => {
+    syncAndroidPlace();
     refresh(true);
     if (state.view === 'radar') {
       if (radar.map) radar.update(true);
@@ -2016,6 +2174,7 @@ function boot() {
 
   const initialPlace = startupPlaceId();
   state.currentId = initialPlace;
+  bootAndroid();
   applyPlaceCache(currentPlace());
   setView(['now', 'hourly', 'week', 'radar'].includes(state.view) ? state.view : 'now');
   checkPlaceImport();
@@ -2024,6 +2183,7 @@ function boot() {
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     updateHourChartNow(state.forecast);
+    markCurrentHour(state.forecast);
     const place = currentPlace();
     if (validCoordinates(place) && navigator.onLine !== false && Date.now() - lastAmedasAttempt >= STALE_MS) {
       refreshSources(place, ['amedas'], true);
