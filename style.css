@@ -92,6 +92,15 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
   background: var(--accent-soft); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: .92rem;
 }
 .message button { margin-top: 8px; }
+.inline-status:empty { display: none; }
+.offline-status, .warn-cache {
+  margin: 0 0 12px; padding: 8px 12px; border-radius: 10px;
+  background: var(--accent-soft); color: var(--text); font-size: .85rem;
+}
+.warn-cache { margin-bottom: 0; }
+.import-card h2 { margin: 0; font-size: 1rem; }
+.import-card p { margin: 6px 0; }
+.import-card ul { max-height: 9em; overflow: auto; overflow-wrap: anywhere; margin: 8px 0; padding-left: 22px; }
 
 .warnings { display: grid; gap: 8px; margin-bottom: 12px; }
 .warn {
@@ -119,6 +128,7 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
 .now-label { font-size: 1.05rem; opacity: .95; }
 .now-hilo { margin-top: 10px; font-size: 1rem; }
 .now-hilo .hi { font-weight: 700; }
+.now-pop { margin-top: 4px; font-size: .9rem; }
 .now-compare { margin-top: 4px; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .now-compare:empty { display: none; }
 .rain-soon {
@@ -213,6 +223,10 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
 .wrow .i { font-size: 1.8rem; }
 .wrow .w { font-size: .88rem; }
 .wrow .w small { display: block; color: var(--rain); }
+.wrow .reliability {
+  display: inline-block; min-width: 1.65em; padding: 0 4px; margin-left: 3px;
+  border-radius: 5px; background: var(--accent-soft); color: var(--accent); text-align: center; font-weight: 700;
+}
 .wrow .tmp { text-align: right; white-space: nowrap; }
 .wrow .tmp .hi { color: var(--hot); font-weight: 700; font-size: 1.1rem; }
 .wrow .tmp .lo { color: var(--cold); margin-left: 6px; }
@@ -279,6 +293,7 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
   background: var(--card); color: var(--text);
 }
 .dlg::backdrop { background: rgba(0,0,0,.45); }
+.compact-dlg { width: min(420px, calc(100vw - 24px)); }
 .dlg-head { display: flex; justify-content: space-between; align-items: center; }
 .dlg-head h2 { margin: 0; font-size: 1.15rem; }
 .geo-btn {
@@ -287,13 +302,22 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
 }
 .place-list, .search-results { list-style: none; margin: 0; padding: 0; }
 .place-list li, .search-results li {
-  display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
+.place-list li { display: flex; flex-wrap: wrap; align-items: center; padding: 5px 0; }
 .place-list li .pick, .search-results li button {
-  flex: 1; text-align: left; border: 0; background: none; padding: 12px 4px; min-height: 44px;
+  width: 100%; min-width: 0; text-align: left; border: 0; background: none; padding: 8px 4px;
+  min-height: 44px; overflow-wrap: anywhere;
 }
+.place-list li .pick { flex: 1 1 12em; }
+.place-list li .pick small { display: block; color: var(--accent); font-size: .75rem; }
 .place-list li.current .pick { font-weight: 700; color: var(--accent); }
-.place-list li .mini { border: 0; background: none; color: var(--sub); width: 40px; height: 40px; font-size: 1rem; }
+.place-actions { display: flex; margin-left: auto; }
+.place-actions .mini {
+  border: 0; background: none; color: var(--sub); width: 42px; min-height: 44px; font-size: 1rem;
+}
+.place-actions .mini[aria-pressed="true"] { color: var(--accent); }
+button:disabled { cursor: default; opacity: .45; }
 .search { display: flex; gap: 8px; margin: 14px 0 6px; }
 .search input {
   flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
@@ -302,6 +326,27 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
 .search button { padding: 0 16px; border-radius: 10px; border: 0; background: var(--accent); color: #fff; font-weight: 700; }
 .search-results li small { color: var(--sub); }
 .empty { color: var(--sub); font-size: .9rem; padding: 8px 4px; }
+.small-btn {
+  min-height: 44px; padding: 7px 13px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card); color: var(--text); font-size: .9rem; font-weight: 600;
+}
+.small-btn.primary { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.small-btn.register-geo { margin-bottom: 10px; color: var(--accent); }
+.share-weather, .share-places { margin-top: 12px; }
+.action-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.place-form { display: grid; gap: 12px; margin-top: 12px; }
+.place-form label { color: var(--sub); font-size: .9rem; }
+.place-form :is(input[type="text"], select) {
+  display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px;
+}
+.share-choices { display: grid; max-height: 40vh; overflow-y: auto; }
+.share-choices label {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 5px 3px;
+  border-bottom: 1px solid var(--line); color: var(--text); overflow-wrap: anywhere;
+}
+.share-choices input { width: 18px; height: 18px; flex: 0 0 auto; accent-color: var(--accent); }
+.share-caution, #sharePlaceStatus { margin: 8px 0 0; font-size: .85rem; color: var(--sub); }
 
 @media (max-width: 479px) {
   /* スマホ幅では天気の文字を省き、絵で見せる */
