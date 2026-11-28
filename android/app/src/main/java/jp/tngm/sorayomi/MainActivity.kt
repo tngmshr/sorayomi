@@ -387,6 +387,6 @@ class MainActivity : ComponentActivity() {
             "connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com " +
             "https://www.jma.go.jp https://mreversegeocoder.gsi.go.jp https://msearch.gsi.go.jp https://api.github.com; " +
             "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css; " +
-            "img-src 'self' data: https://www.jma.go.jp https://cyberjapandata.gsi.go.jp https://cdnjs.cloudflare.com"
+            "img-src 'self' data: https://www.jma.go.jp https://cyberjapandata.gsi.go.jp https://tile.openstreetmap.jp https://cdnjs.cloudflare.com"
     }
 }
