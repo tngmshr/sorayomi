@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- cat.js の図形から work/generate-widget-cats.cjs で生成 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="44dp" android:height="41dp" android:viewportWidth="112" android:viewportHeight="104">
+    <path android:pathData="M100 54C102 78 81 97 57 98C32 99 12 83 11 60C10 34 29 14 54 13C78 12 98 29 100 54Z" android:fillColor="#ffe6c6" />
+    <path android:pathData="M28 24q-4-3 0-7q4-4 0-7m10 15q-4-4 0-7q4-4 0-8" android:fillColor="#00000000" android:strokeColor="#b97356" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M85 19q5-8 11 0q4 8-3 12q-9 2-9-6q0-2 1-6Z" android:fillColor="#ffcc69" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M89 9V6m9 5 3-3m0 9 5-1m-1 12 3 2m-13 4 1 4M81 14l-3-2" android:fillColor="#00000000" android:strokeColor="#b97356" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M69 69q15 3 24-5q5-7 9-2q5 9-13 16l-10 3Z" android:fillColor="#edddc8" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M21 68Q27 58 43 57Q68 53 84 66Q94 71 93 80Q100 84 96 89Q88 96 73 91Q60 96 48 91Q37 96 27 90Q11 92 10 84Q10 80 19 77Z" android:fillColor="#fff6e7" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M23 66q-7-3-8-11q0-4 12-3q6-7 18-8q14-1 23 5q10-2 14 2q2 6-6 11q7 10-1 17q-7 7-30 7q-22 0-28-6q-5-7 6-14Z" android:fillColor="#fff6e7" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M18 55q4-1 8 0q-1 4-4 5Zm54-2q5-2 8 0q-2 3-6 5Z" android:fillColor="#f6b7b4" />
+    <path android:pathData="M21 74q6-5 11 0q0 5-6 5q-6-1-5-5Zm43-1q5-5 11-1q1 5-5 6q-6 0-6-5Z" android:fillColor="#f6b7b4" />
+    <path android:pathData="M29 63l9 1m15 0 9-1m-29 1v2m24-2v2" android:fillColor="#00000000" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M44 68q2 -1.2 4 0q0 1.6 -2 2q-2 -.4 -2 -2Z" android:fillColor="#624940" />
+    <path android:pathData="M42 75q4-3 8 0q0 4-4 4q-4 0-4-4Z" android:fillColor="#624940" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M46 77q3-1 5 0q0 6-3 6q-3 0-2-6Z" android:fillColor="#eb8d96" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M10 65q4-7 5-11q5 7 4 11q-1 4-5 4q-4 0-4-4Z" android:fillColor="#93caf1" android:strokeColor="#4a3f3a" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M68 39l4-4m-1 7 6-1" android:fillColor="#00000000" android:strokeColor="#5d96bc" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

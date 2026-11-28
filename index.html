@@ -19,6 +19,7 @@
   <div class="top-right">
     <span id="updated" class="updated"></span>
     <button id="refreshBtn" class="icon-btn" title="最新にする" aria-label="最新にする">⟳</button>
+    <button id="settingsBtn" class="icon-btn" type="button" title="設定" aria-label="設定" aria-haspopup="dialog">⚙</button>
   </div>
 </header>
 <nav id="placeChips" class="place-chips" aria-label="登録地点の切り替え" hidden></nav>
@@ -48,37 +49,46 @@
     <div id="todayWeather" hidden>
       <div class="now-card">
         <div class="now-main">
-          <div id="nowIcon" class="now-icon">—</div>
-          <div>
-            <div id="nowTemp" class="now-temp">--°</div>
+          <div class="now-reading">
             <div id="nowLabel" class="now-label"></div>
+            <div class="now-temperature"><div id="nowIcon" class="now-icon" aria-hidden="true">—</div><div id="nowTemp" class="now-temp">--°</div></div>
+            <div id="nowHiLo" class="now-hilo"></div>
+          </div>
+          <div id="weatherCat" class="weather-cat" hidden>
+            <div id="catArt"></div>
+            <div id="catLine" class="cat-line"></div>
           </div>
         </div>
-        <div id="nowHiLo" class="now-hilo"></div>
         <div id="nowPop" class="now-pop"></div>
-        <div id="yesterdayCompare" class="now-compare"></div>
         <div id="rainSoon" class="rain-soon"></div>
       </div>
-      <div id="nowGrid" class="grid"></div>
     </div>
-    <section id="amedas" hidden aria-label="観測（アメダス）"></section>
     <section id="typhoons" hidden aria-label="台風情報"></section>
-    <section id="hourChart" hidden aria-labelledby="hourChartTitle">
-      <h2 id="hourChartTitle" class="sec-title">48時間の見通し</h2>
-      <div class="chart-card">
-        <div class="chart-key">
-          <span class="temp-key">気温（℃）</span><span class="rain-key">降水量（mm）</span>
-          <span class="prob-key">降水確率（%）</span><span class="now-key">現在時刻</span>
-        </div>
-        <div id="hourChartScroll" class="chart-scroll" tabindex="0" role="region" aria-label="48時間グラフ。横にスクロールできます"></div>
+    <details id="todayDetails" class="today-details" hidden>
+      <summary>くわしく</summary>
+      <div class="today-details-content">
+        <div id="warningDetails" hidden></div>
+        <p id="rainLater" class="rain-later" hidden></p>
+        <div id="nowGrid" class="grid"></div>
+        <section id="amedas" hidden aria-label="観測（アメダス）"></section>
+        <section id="hourChart" hidden aria-labelledby="hourChartTitle">
+          <h2 id="hourChartTitle" class="sec-title">48時間の見通し</h2>
+          <div class="chart-card">
+            <div class="chart-key">
+              <span class="temp-key">気温（℃）</span><span class="rain-key">降水量（mm）</span>
+              <span class="prob-key">降水確率（%）</span><span class="now-key">現在時刻</span>
+            </div>
+            <div id="hourChartScroll" class="chart-scroll" tabindex="0" role="region" aria-label="48時間グラフ。横にスクロールできます"></div>
+          </div>
+        </section>
+        <section id="jmaForecast" hidden aria-label="気象庁の天気予報"></section>
+        <section id="lifeGuide" hidden aria-labelledby="lifeGuideTitle">
+          <h2 id="lifeGuideTitle" class="sec-title">生活の目安</h2>
+          <div id="lifeCards" class="life-grid"></div>
+        </section>
+        <button id="shareWeather" type="button" class="small-btn share-weather" aria-label="今日の天気を共有" hidden>今日の天気を共有</button>
       </div>
-    </section>
-    <section id="jmaForecast" hidden aria-label="気象庁の天気予報"></section>
-    <section id="lifeGuide" hidden aria-labelledby="lifeGuideTitle">
-      <h2 id="lifeGuideTitle" class="sec-title">生活の目安</h2>
-      <div id="lifeCards" class="life-grid"></div>
-    </section>
-    <button id="shareWeather" type="button" class="small-btn share-weather" aria-label="今日の天気を共有" hidden>今日の天気を共有</button>
+    </details>
   </section>
 
   <section id="view-hourly" class="view" aria-label="1時間ごと">
@@ -94,34 +104,54 @@
     <div class="radar-map">
       <div id="map" class="map"></div>
       <div id="radarSkeleton" class="skeleton radar-skeleton" aria-hidden="true" hidden><span></span><span></span><span></span></div>
-    </div>
-    <div class="radar-ctl">
-      <button id="radarPlay" class="play-btn" aria-label="再生" disabled>▶</button>
-      <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="時刻" disabled>
-      <span id="radarTime" class="radar-time">--:--</span>
-    </div>
-    <div class="thunder-controls">
-      <label><input id="radarThunder" type="checkbox" autocomplete="off"> 雷を重ねる</label>
-      <span id="thunderTime" class="note" role="status"></span>
-      <button id="thunderRetry" type="button" class="small-btn" data-retry="thunder" aria-label="雷データの取得を再試行" hidden>再試行</button>
-    </div>
-    <div id="thunderLegend" class="legend" aria-label="雷の活動度" hidden>
-      <span>雷の活動度</span><span><i style="background:#faf500"></i>1</span><span><i style="background:#ff9900"></i>2</span><span><i style="background:#ff2800"></i>3</span><span><i style="background:#b40068"></i>4</span>
+      <details id="radarOptions" class="radar-options">
+        <summary aria-label="地図の表示設定" title="表示設定">⋯</summary>
+        <div class="radar-options-panel">
+          <div class="thunder-controls">
+            <label><input id="radarThunder" type="checkbox" autocomplete="off"> 雷を重ねる</label>
+            <span id="thunderTime" class="note" role="status"></span>
+            <button id="thunderRetry" type="button" class="small-btn" data-retry="thunder" aria-label="雷データの取得を再試行" hidden>再試行</button>
+          </div>
+          <div id="thunderLegend" class="legend" aria-label="雷の活動度" hidden>
+            <span>雷の活動度</span><span><i style="background:#faf500"></i>1</span><span><i style="background:#ff9900"></i>2</span><span><i style="background:#ff2800"></i>3</span><span><i style="background:#b40068"></i>4</span>
+          </div>
+          <p class="note">過去1時間から1時間先までの雨雲</p>
+        </div>
+      </details>
+      <div class="radar-zoom" role="group" aria-label="地図の操作">
+        <button id="radarZoomIn" type="button" aria-label="地図を拡大" title="地図を拡大" disabled>＋</button>
+        <button id="radarZoomOut" type="button" aria-label="地図を縮小" title="地図を縮小" disabled>−</button>
+        <button id="radarLocate" type="button" aria-label="現在地を地図に表示" title="現在地を地図に表示" disabled>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
+        </button>
+      </div>
+      <div class="radar-key" aria-label="降水の強さ（ミリメートル毎時）">
+        <span class="radar-unit">mm/h</span>
+        <span><i style="background:#ff2800"></i>50</span>
+        <span><i style="background:#faf500"></i>20</span>
+        <span><i style="background:#218cff"></i>5</span>
+        <span><i style="background:#a0d2ff"></i>1</span>
+      </div>
+      <div class="radar-ctl">
+        <button id="radarPlay" class="play-btn" type="button" aria-label="再生" disabled>▶</button>
+        <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="時刻" disabled>
+        <output id="radarTime" class="radar-time" aria-live="off">--:--</output>
+      </div>
     </div>
     <div class="source-feedback">
       <span id="radarStatus" role="status" hidden></span>
+      <span id="radarLocationStatus" class="inline-status" role="status"></span>
       <button id="radarRetry" type="button" class="small-btn" data-retry="radar" aria-label="雨雲レーダーの取得を再試行" hidden>再試行</button>
     </div>
-    <div class="legend" aria-label="凡例（mm/時）">
-      <span><i style="background:#f2f2ff"></i>1未満</span><span><i style="background:#a0d2ff"></i>1</span><span><i style="background:#218cff"></i>5</span><span><i style="background:#0041ff"></i>10</span><span><i style="background:#faf500"></i>20</span><span><i style="background:#ff9900"></i>30</span><span><i style="background:#ff2800"></i>50</span><span><i style="background:#b40068"></i>80〜</span><span class="unit">mm/時</span>
-    </div>
-    <p class="note">過去1時間と1時間先までの予測（気象庁 降水ナウキャスト）。</p>
   </section>
 
   <footer class="credits">
-    <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図・地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
-    <p>登録不要・広告なし。地点は この端末の中だけに保存されます。防災の判断は必ず気象庁・自治体の発表で確認してください。</p>
-    <p><button id="shareBtn" class="link-btn" aria-label="このアプリのリンクを共有">このアプリを人に教える</button> <span id="appVersion" class="version">v1.4.0</span></p>
+    <details>
+      <summary>アプリについて <span id="appVersion" class="version">v1.5.0</span></summary>
+      <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図・地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
+      <p>登録不要・広告なし。地点は この端末の中だけに保存されます。防災の判断は必ず気象庁・自治体の発表で確認してください。</p>
+      <p><button id="shareBtn" class="link-btn" aria-label="このアプリのリンクを共有">このアプリを人に教える</button></p>
+    </details>
   </footer>
 </main>
 
@@ -131,6 +161,14 @@
   <button data-view="week" aria-label="7日間の天気"><span aria-hidden="true">📅</span>7日間</button>
   <button data-view="radar" aria-label="雨雲レーダー"><span aria-hidden="true">☂</span>雨雲</button>
 </nav>
+
+<dialog id="settingsDlg" class="dlg compact-dlg" aria-labelledby="settingsTitle">
+  <div class="dlg-head">
+    <h2 id="settingsTitle">設定</h2>
+    <button id="settingsClose" type="button" class="icon-btn" aria-label="閉じる">✕</button>
+  </div>
+  <div class="android-weather-form"><label><input id="showCat" type="checkbox" checked> 猫を表示する</label></div>
+</dialog>
 
 <dialog id="placeDlg" class="dlg" aria-labelledby="placeTitle">
   <div class="dlg-head">
@@ -204,6 +242,7 @@
   </form>
 </dialog>
 
+<script src="cat.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

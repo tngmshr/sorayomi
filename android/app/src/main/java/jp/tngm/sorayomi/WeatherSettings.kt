@@ -3,6 +3,7 @@ package jp.tngm.sorayomi
 import android.content.Context
 import org.json.JSONObject
 import java.time.LocalTime
+import java.util.concurrent.TimeUnit
 
 internal data class WeatherPlace(
     val name: String,
@@ -13,6 +14,7 @@ internal data class WeatherPlace(
     val code: String?,
 ) {
     val key: String get() = "$lat,$lon"
+    val warningArea: String? get() = if (office != null && code != null) "$office:$code" else null
 
     fun toJson() = JSONObject().put("name", name).put("lat", lat).put("lon", lon)
         .put("office", office).put("class10", class10).put("code", code)
@@ -57,6 +59,23 @@ internal class WeatherState(context: Context) {
             ?: WeatherSettings(false, false, false, LocalTime.of(7, 0))
     val place: WeatherPlace?
         get() = prefs.getString("place", null)?.let { WeatherPlace.fromJson(JSONObject(it)) }
+    var showCat: Boolean
+        get() = prefs.getBoolean("showCat", true)
+        set(value) { prefs.edit().putBoolean("showCat", value).apply() }
+
+    fun widgetHasWarning(place: WeatherPlace, now: Long = System.currentTimeMillis()): Boolean =
+        place.warningArea != null && place.warningArea == prefs.getString("widgetWarningArea", null) &&
+            now - prefs.getLong("widgetWarningAt", 0L) in 0..TimeUnit.HOURS.toMillis(1) &&
+            prefs.getBoolean("widgetHasWarning", false)
+
+    fun saveWidgetWarning(place: WeatherPlace, requested: Long, warning: Boolean): Boolean {
+        val area = place.warningArea ?: return false
+        if (area == prefs.getString("widgetWarningArea", null) && requested < prefs.getLong("widgetWarningAt", 0L)) return false
+        val previous = widgetHasWarning(place)
+        prefs.edit().putString("widgetWarningArea", area).putLong("widgetWarningAt", requested)
+            .putBoolean("widgetHasWarning", warning).apply()
+        return previous != warning
+    }
 
     fun savePlace(place: WeatherPlace?) {
         val edit = prefs.edit().putString("place", place?.toJson()?.toString())

@@ -128,9 +128,9 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         val rain = !morningOnly && settings.rain && rainAllowed()
         val morning = morningDate(settings) != null && WeatherNotifications.allowed(context, WeatherNotifications.MORNING)
         if (widget || rain || morning) refreshForecast(place, widget, rain, morning)
-        if (!morningOnly && settings.warnings && WeatherNotifications.allowed(context, WeatherNotifications.WARNINGS)) {
-            refreshWarnings(place)
-        }
+        val warnWidget = widget && state.showCat
+        val warnNotification = !morningOnly && settings.warnings && WeatherNotifications.allowed(context, WeatherNotifications.WARNINGS)
+        if (warnWidget || warnNotification) refreshWarnings(place, warnWidget, warnNotification)
         if (morningOnly) synchronized(WeatherState.lock) {
             if (!isStopped && state.place != null && state.settings.morning) {
                 WeatherWork.scheduleMorning(context, state, afterRun = true)
@@ -184,7 +184,7 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         }
     }
 
-    private fun refreshWarnings(place: WeatherPlace) {
+    private fun refreshWarnings(place: WeatherPlace, widget: Boolean, notify: Boolean) {
         val office = place.office ?: return
         val areaCode = place.code ?: return
         val key = "warnings:$office:$areaCode"
@@ -192,7 +192,11 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         val warnings = runCatching { WeatherData.warnings(office, areaCode) }.getOrNull() ?: return
         synchronized(WeatherState.lock) {
             val current = state.place
-            if (isStopped || current?.office != office || current.code != areaCode || !state.settings.warnings ||
+            if (isStopped || current?.office != office || current.code != areaCode) return
+            if (widget && state.showCat && state.saveWidgetWarning(current, requested, warnings.any { it.level >= 3 })) {
+                WeatherWidget.render(applicationContext)
+            }
+            if (!notify || !state.settings.warnings ||
                 !WeatherNotifications.allowed(applicationContext, WeatherNotifications.WARNINGS) ||
                 requested < prefs.getLong("$key:at", 0L)) return
             val previous = prefs.getString(key, null)?.let(::JSONObject)

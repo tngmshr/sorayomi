@@ -303,6 +303,16 @@ class MainActivity : ComponentActivity() {
             .put("permission", notificationPermissionState()).toString()
 
         @JavascriptInterface
+        fun setShowCat(enabled: Boolean) = synchronized(WeatherState.lock) {
+            if (weatherState.showCat == enabled) return@synchronized
+            weatherState.showCat = enabled
+            WeatherWidget.render(this@MainActivity)
+            if (enabled && weatherState.place != null && WeatherWidget.hasWidgets(this@MainActivity)) {
+                WeatherWork.enqueueRefresh(this@MainActivity)
+            }
+        }
+
+        @JavascriptInterface
         fun setWeatherSettings(payload: String): Boolean {
             if (payload.length > 1024) return false
             val next = runCatching { WeatherSettings.fromJson(JSONObject(payload)) }.getOrNull() ?: return false

@@ -30,7 +30,7 @@ internal object WeatherData {
 
     fun forecast(place: WeatherPlace): NativeForecast {
         val data = get("https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}" +
-            "&timezone=auto&forecast_days=2&current=temperature_2m,weather_code,is_day,precipitation" +
+            "&timezone=auto&forecast_days=2&wind_speed_unit=ms&current=temperature_2m,weather_code,is_day,precipitation,wind_speed_10m" +
             "&hourly=precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
             "&minutely_15=precipitation&forecast_minutely_15=7")
         return NativeForecast(JSONObject(data))
@@ -55,11 +55,21 @@ internal class NativeForecast(val data: JSONObject) {
         return "${degrees(current.optDouble("temperature_2m"))}  $weather"
     }
 
+    fun cat(now: Instant, warning: Boolean): WeatherCat {
+        val index = todayIndex(localTime(now).toLocalDate().toString()) ?: -1
+        return catMood(
+            code = current.optInt("weather_code", -1),
+            high = daily.getJSONArray("temperature_2m_max").optDouble(index),
+            wind = current.optDouble("wind_speed_10m"),
+            night = current.optInt("is_day", -1) == 0,
+            warning = warning,
+        )
+    }
+
     fun todayText(now: Instant, remaining: Boolean): String? {
         val local = localTime(now)
         val date = local.toLocalDate().toString()
-        val days = daily.getJSONArray("time")
-        val index = (0 until days.length()).firstOrNull { days.optString(it) == date } ?: return null
+        val index = todayIndex(date) ?: return null
         val high = degrees(daily.getJSONArray("temperature_2m_max").optDouble(index))
         val low = degrees(daily.getJSONArray("temperature_2m_min").optDouble(index))
         val maximum = if (remaining) remainingProbability(local, date)
@@ -67,6 +77,11 @@ internal class NativeForecast(val data: JSONObject) {
         val probability = if (maximum.isFinite()) "${maximum.roundToInt()}%" else "—"
         return if (remaining) "最高$high 最低$low  降水$probability"
             else "${weatherName(daily.getJSONArray("weather_code").optInt(index, -1))}　最高$high／最低$low　降水確率$probability"
+    }
+
+    private fun todayIndex(date: String): Int? {
+        val days = daily.getJSONArray("time")
+        return (0 until days.length()).firstOrNull { days.optString(it) == date }
     }
 
     private fun remainingProbability(local: LocalDateTime, date: String): Double {

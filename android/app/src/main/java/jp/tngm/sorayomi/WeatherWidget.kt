@@ -43,13 +43,22 @@ class WeatherWidget : AppWidgetProvider() {
             val forecast = state.prefs.getString("widgetForecast", null)?.let {
                 runCatching { NativeForecast(JSONObject(it)) }.getOrNull()
             }
-            val today = runCatching { forecast?.todayText(Instant.now(), remaining = true) }.getOrNull()
+            val now = Instant.now()
+            val today = runCatching { forecast?.todayText(now, remaining = true) }.getOrNull()
+            val cat = if (state.showCat && place != null && forecast != null) {
+                runCatching { forecast.cat(now, state.widgetHasWarning(place, now.toEpochMilli())) }.getOrNull()
+            } else null
             for (id in ids) {
                 val expanded = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) >= 95
                 val views = RemoteViews(context.packageName, R.layout.weather_widget)
                 val hasData = place != null && forecast != null
                 views.setViewVisibility(R.id.widget_header, if (place != null) View.VISIBLE else View.GONE)
                 views.setViewVisibility(R.id.widget_data, if (hasData) View.VISIBLE else View.GONE)
+                views.setViewVisibility(R.id.widget_cat, if (cat != null) View.VISIBLE else View.GONE)
+                if (cat != null) {
+                    views.setImageViewResource(R.id.widget_cat, cat.image)
+                    views.setContentDescription(R.id.widget_cat, cat.label)
+                }
                 views.setViewVisibility(R.id.widget_status, if (hasData) View.GONE else View.VISIBLE)
                 views.setTextViewText(R.id.widget_place, place?.name)
                 if (hasData) {
