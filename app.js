@@ -378,7 +378,7 @@ async function searchPlaces(q) {
     const items = (res || []).filter((r) => {
       const k = r.properties.title; if (seen.has(k)) return false; seen.add(k); return true;
     }).slice(0, 12);
-    if (!items.length) { out.innerHTML = '<li class="empty">見つかりませんでした。市区町村名（例: 調布市）や駅名で試してください。</li>'; return; }
+    if (!items.length) { out.innerHTML = '<li class="empty">見つかりませんでした。市区町村名（例: 新宿区）や駅名で試してください。</li>'; return; }
     out.innerHTML = items.map((r, i) => `<li><button data-i="${i}">${esc(r.properties.title)}</button></li>`).join('');
     out.querySelectorAll('button').forEach((b) => {
       b.onclick = () => {

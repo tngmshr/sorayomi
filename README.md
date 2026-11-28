@@ -1,5 +1,7 @@
 # そらよみ — 完全無料の天気予報
 
+**▶ アプリを開く: https://tngmshr.github.io/sorayomi/** ／ ソース: [GitHub](https://github.com/tngmshr/sorayomi)
+
 登録不要・広告なし・お金のかからない天気予報の Web アプリ（PWA）です。スマホのホーム画面に追加すると、アプリのように使えます。
 
 ## できること
