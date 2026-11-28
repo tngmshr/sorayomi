@@ -1,0 +1,16 @@
+{
+  "name": "そらよみ — 天気予報",
+  "short_name": "そらよみ",
+  "description": "登録不要・広告なし・完全無料の天気予報。1時間ごと・7日間・雨雲レーダー・気象庁の警報。",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f6fb",
+  "theme_color": "#2f6fd6",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
