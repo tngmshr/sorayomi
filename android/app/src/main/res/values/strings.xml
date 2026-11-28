@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">そらよみ</string>
+    <string name="share_title">そらよみから共有</string>
+    <string name="browser_unavailable">リンクを開けるアプリが見つかりませんでした。</string>
+</resources>

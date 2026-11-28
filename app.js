@@ -2,9 +2,12 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const STALE_MS = 10 * 60 * 1000;
 const RADAR_REFRESH_MS = 5 * 60 * 1000;
+const CHART_STEP = 57;
+const ANDROID = window.SorayomiAndroid;
+const PUBLIC_APP_URL = 'https://tngmshr.github.io/sorayomi/';
 const $ = (id) => document.getElementById(id);
 
 /* ---------- 保存（端末内のみ） ---------- */
@@ -29,6 +32,9 @@ const state = {
   jmaForecast: null,
   warnings: null,
   pm25: null,
+  amedas: null,
+  typhoons: null,
+  sources: {},
   cachedWarnings: false,
   offline: false,
   fetchedAt: 0,
@@ -72,14 +78,18 @@ const JMA_KINDS = {
 const INACTIVE = ['解除', '発表警報・注意報はなし'];
 
 /* ---------- 通信 ---------- */
-async function getJSON(url, timeoutMs = 15000) {
+async function getData(url, format, timeoutMs) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: ctl.signal });
+    const res = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    return await res.json();
+    return await res[format]();
   } finally { clearTimeout(timer); }
+}
+
+function getJSON(url, timeoutMs = 15000) {
+  return getData(url, 'json', timeoutMs);
 }
 
 async function fetchForecast(p) {
@@ -104,7 +114,7 @@ async function fetchPm25(p) {
   });
   const { hourly } = await getJSON('https://air-quality-api.open-meteo.com/v1/air-quality?' + q, 6000);
   const values = hourly?.pm2_5;
-  if (values?.length !== 24 || !values.every(Number.isFinite)) return null;
+  if (values?.length !== 24 || !values.every(Number.isFinite) || !hourly.time?.[0]) throw new Error('大気質データなし');
   return { date: hourly.time[0].slice(0, 10), mean: values.reduce((sum, v) => sum + v, 0) / values.length };
 }
 
@@ -149,7 +159,7 @@ async function resolveJma(p) {
     const area = await loadAreaJson();
     const c20 = area.class20s;
     const m5 = String(muni).padStart(5, '0');
-    // 政令市の区（例: 札幌市中央区 01101）は気象庁では市全体（0110000）で扱われるため、市のコードも試す
+    // 政令市の区は気象庁で市全体として扱われる場合があるため、市のコードも試す
     const n = Number(m5);
     const cands = [m5, String(n - (n % 10)).padStart(5, '0'), String(n - (n % 100)).padStart(5, '0')];
     let code = cands.map((c) => c + '00').find((c) => c20[c])
@@ -168,23 +178,52 @@ async function resolveJma(p) {
 async function fetchWarnings(jma) {
   if (!jma) return { outside: true };
   const data = await getJSON(`https://www.jma.go.jp/bosai/warning/data/r8/${jma.office}.json`);
-  const reports = Array.isArray(data) ? data : [data];
+  return formatWarnings(data, jma);
+}
+
+function warningDetails(kind) {
+  const details = new Set(kind.additions || []);
+  for (const property of kind.properties || []) {
+    for (const local of property.significancyPart?.locals || []) {
+      const code = local.code;
+      if (property.type && (local.name || code != null)) {
+        details.add(`${property.type}${local.areaName ? `（${local.areaName}）` : ''} ${local.name || `コード ${code}`}`);
+      }
+      for (const addition of local.additions || []) details.add(addition);
+    }
+  }
+  return [...details];
+}
+
+function formatWarnings(data, jma) {
+  const reports = (Array.isArray(data) ? data : [data])
+    .filter((report) => Array.isArray(report?.warning?.class20Items))
+    .sort((a, b) => (Date.parse(b.reportDatetime) || 0) - (Date.parse(a.reportDatetime) || 0));
+  if (!reports.length && (!Array.isArray(data) || data.length)) throw new Error('警報データなし');
   const found = new Map();
-  let latest = null;
+  const headlines = [], products = new Set();
   for (const r of reports) {
-    if (r.reportDatetime && (!latest || r.reportDatetime > latest)) latest = r.reportDatetime;
-    const items = (r.warning && r.warning.class20Items) || [];
+    // 同じ電文種別の古い発表で、解除済みの警報が復活しないようにする。
+    if (r.dataTypeCode && products.has(r.dataTypeCode)) continue;
+    if (r.dataTypeCode) products.add(r.dataTypeCode);
+    const items = r.warning.class20Items;
+    const active = (k) => k.code && k.status && !INACTIVE.includes(k.status);
+    if (r.headlineText?.trim() && r.reportDatetime && items.some((it) => it.kinds?.some(active))) {
+      headlines.push({ text: r.headlineText.trim(), at: r.reportDatetime });
+    }
     const item = items.find((it) => it.areaCode === jma.code);
     if (!item) continue;
     for (const k of item.kinds || []) {
-      if (!k.code || INACTIVE.includes(k.status)) continue;
+      if (!k.code || found.has(k.code)) continue;
       const def = JMA_KINDS[k.code] || [`警報・注意報（コード${k.code}）`, 20];
-      const prev = found.get(k.code);
-      if (!prev) found.set(k.code, { code: k.code, name: def[0], level: def[1], status: k.status });
+      found.set(k.code, { code: k.code, status: k.status, name: def[0], level: def[1], details: warningDetails(k), at: r.reportDatetime });
     }
   }
-  const list = [...found.values()].sort((a, b) => b.level - a.level || a.code.localeCompare(b.code));
-  return { list, area: jma, reportDatetime: latest };
+  const list = [...found.values()]
+    .filter((k) => k.status !== '発表警報・注意報はなし')
+    .sort((a, b) => Number(INACTIVE.includes(a.status)) - Number(INACTIVE.includes(b.status))
+      || b.level - a.level || a.code.localeCompare(b.code));
+  return { list, headlines, area: jma, reportDatetime: reports[0]?.reportDatetime };
 }
 
 async function fetchJmaForecast(jma) {
@@ -194,7 +233,9 @@ async function fetchJmaForecast(jma) {
     getJSON(`${base}/forecast/${jma.office}.json`),
     getJSON(`${base}/overview_forecast/${jma.office}.json`, 6000).catch(() => null),
   ]);
-  return formatJmaForecast(forecast, overview, jma);
+  const result = formatJmaForecast(forecast, overview, jma);
+  if (!result.days.length) throw new Error('気象庁の予報データなし');
+  return { ...result, overviewUnavailable: !overview };
 }
 
 function weeklyReliability(forecast, jma) {
@@ -230,6 +271,168 @@ function formatJmaForecast(forecast, overview, jma, now = Date.now()) {
   });
   return { days, reliabilities, name: area.area.name, office: jma.office, issuedAt: report.reportDatetime, overview: overview?.text?.trim() };
 }
+
+/* ---------- アメダス・台風 ---------- */
+const AMEDAS = 'https://www.jma.go.jp/bosai/amedas';
+const AMEDAS_TABLE_MS = 24 * 60 * 60 * 1000;
+const TYPHOON_DATA = 'https://www.jma.go.jp/bosai/typhoon/data';
+const TYPHOON_LINK = 'https://www.jma.go.jp/bosai/map.html#contents=typhoon';
+
+// 地点が変わっても同じ全国データを取得中・有効期間内なら共用する。
+function timedData(load, maxAge, timestamp = Date.now) {
+  let inFlight, value, loadedAt = 0;
+  return (force = false) => {
+    if (inFlight) return inFlight;
+    if (!force && Date.now() - loadedAt < maxAge) return Promise.resolve(value);
+    inFlight = load().then((data) => {
+      value = data;
+      loadedAt = timestamp(data);
+      return value;
+    }).finally(() => { inFlight = null; });
+    return inFlight;
+  };
+}
+
+const loadAmedasTable = timedData(async () => {
+  const key = 'sorayomi:amedasTable';
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved?.data && Date.now() - saved.at < AMEDAS_TABLE_MS) return saved;
+  } catch (e) { /* セッションストレージが使えない場合はメモリに保存 */ }
+  const data = await getJSON(`${AMEDAS}/const/amedastable.json`);
+  if (!data || Array.isArray(data) || !Object.values(data).some((station) => amedasCoordinates(station))) {
+    throw new Error('アメダス地点表なし');
+  }
+  const entry = { at: Date.now(), data };
+  try { sessionStorage.setItem(key, JSON.stringify(entry)); } catch (e) {}
+  return entry;
+}, AMEDAS_TABLE_MS, (entry) => entry.at);
+
+const loadAmedasMap = timedData(async () => {
+  const time = (await getData(`${AMEDAS}/data/latest_time.txt`, 'text', 10000)).trim();
+  const stamp = time.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):\d{2}\+09:00$/);
+  if (!stamp || !Number.isFinite(Date.parse(time))) throw new Error('アメダスの観測時刻なし');
+  const map = await getJSON(`${AMEDAS}/data/map/${stamp.slice(1).join('')}00.json`);
+  if (!map || Array.isArray(map) || !Object.keys(map).length) throw new Error('アメダス観測データなし');
+  return { map, time };
+}, STALE_MS);
+
+function amedasCoordinates(station) {
+  const degrees = (value) => Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every(Number.isFinite)
+    ? value[0] + value[1] / 60 : null;
+  const point = { lat: degrees(station?.lat), lon: degrees(station?.lon) };
+  return validCoordinates(point) ? point : null;
+}
+
+function amedasValue(pair) {
+  return Array.isArray(pair) && pair[1] === 0 && Number.isFinite(pair[0]) ? pair[0] : null;
+}
+
+function amedasWindDirection(value) {
+  const directions = ['静穏', '北北東', '北東', '東北東', '東', '東南東', '南東', '南南東', '南',
+    '南南西', '南西', '西南西', '西', '西北西', '北西', '北北西', '北'];
+  return Number.isInteger(value) ? directions[value] ?? null : null;
+}
+
+function nearestAmedas(table, map, place) {
+  let nearest = null, withTemperature = null;
+  for (const [id, station] of Object.entries(table)) {
+    const point = amedasCoordinates(station);
+    if (!point || !station.kjName) continue;
+    const distance = distanceMeters(place, point);
+    const values = map[id];
+    const observation = { id, name: station.kjName, distance, values };
+    if (!nearest || distance < nearest.distance) nearest = observation;
+    if (amedasValue(values?.temp) !== null && (!withTemperature || distance < withTemperature.distance)) {
+      withTemperature = observation;
+    }
+  }
+  if (!nearest) throw new Error('アメダス観測点なし');
+  // 降水量だけの地点などでは、近隣の気温を別の観測点として表示する。
+  return [nearest, amedasValue(nearest.values?.temp) === null ? withTemperature : null].filter(Boolean);
+}
+
+async function fetchAmedas(place, force) {
+  const [{ data: table }, { map, time }] = await Promise.all([loadAmedasTable(), loadAmedasMap(force)]);
+  return { time, stations: nearestAmedas(table, map, place) };
+}
+
+function typhoonDataRoot() {
+  const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  return local && location.hash === '#mock-typhoon' ? './dev-samples/typhoon_mock' : TYPHOON_DATA;
+}
+
+function typhoonTargetIds(data) {
+  const targets = Array.isArray(data) ? data : data?.tropicalCyclones ?? data?.targets;
+  if (!Array.isArray(targets)) return null;
+  const ids = [...new Set(targets.map((item) => typeof item === 'string' ? item : item?.tropicalCyclone ?? item?.id)
+    .filter((id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(id)))];
+  return ids.length || !targets.length ? ids : null;
+}
+
+function typhoonCoordinates(value) {
+  if (typeof value === 'string') {
+    const match = value.match(/^([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?)\/?$/);
+    value = match && { lat: match[1], lon: match[2] };
+  }
+  const number = (v) => typeof v === 'string' && v.trim() ? Number(v) : v;
+  const point = { lat: number(value?.lat ?? value?.latitude), lon: number(value?.lon ?? value?.longitude) };
+  return validCoordinates(point) ? point : null;
+}
+
+function parseTyphoon(specification, forecast) {
+  const text = (...values) => values.find((v) => typeof v === 'string' && v.trim())?.trim();
+  const number = (...values) => values.map((v) => v?.value ?? v)
+    .find((v) => Number.isFinite(v) || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v)));
+  const spec = specification?.specifications ?? specification;
+  const entry = Array.isArray(spec) ? spec.find((v) => v && typeof v === 'object') : spec;
+  const now = entry?.analysis ?? entry?.current ?? entry;
+  const meta = entry?.typhoon ?? entry;
+  const position = typhoonCoordinates(now?.center?.coordinate ?? now?.center ?? now?.coordinate ?? now);
+  const positionName = text(now?.center?.location, now?.center?.areaName, now?.location, now?.positionName);
+  const rawNumber = number(meta?.number, meta?.typhoonNumber);
+  const title = text(meta?.title, meta?.name?.title);
+  const typhoonNumber = title?.match(/台風第\s*(\d{1,2})\s*号/)?.[1] ?? rawNumber;
+  const name = text(meta?.name?.ja, meta?.name?.kana, meta?.name?.en, meta?.name);
+  const pressure = number(now?.centralPressure, now?.pressure, now?.center?.pressure);
+  const wind = now?.maximumWindSpeed ?? now?.maxWindSpeed ?? now?.wind?.maximumWindSpeed;
+  const windSpeed = typeof wind === 'object' && wind?.unit && !['m/s', 'mps'].includes(wind.unit)
+    ? undefined : number(wind);
+  const movement = now?.movement ?? now?.moving;
+  const direction = text(movement?.direction?.name, movement?.direction, movement, now?.direction);
+  const forecastData = forecast?.forecasts ?? forecast?.forecast ?? forecast;
+  const next = (Array.isArray(forecastData) ? forecastData : [forecastData]).find((item) =>
+    text(item?.center?.location, item?.location) || typhoonCoordinates(item?.center?.coordinate ?? item?.center ?? item?.coordinate));
+  const nextName = text(next?.center?.location, next?.location);
+  const nextPosition = typhoonCoordinates(next?.center?.coordinate ?? next?.center ?? next?.coordinate);
+  if ([typhoonNumber, name, positionName, position, pressure, windSpeed, direction, nextName, nextPosition].every((v) => v == null)) {
+    return null;
+  }
+  return { typhoonNumber, name, positionName, position, pressure, windSpeed, direction, nextName, nextPosition, nextTime: text(next?.validTime, next?.time) };
+}
+
+function typhoonLoader(root) {
+  return timedData(async () => {
+    const ids = typhoonTargetIds(await getJSON(`${root}/targetTc.json`));
+    if (!ids) return { items: [], unreadable: true };
+    const entries = await Promise.all(ids.map(async (id) => {
+      const [spec, forecast] = await Promise.all([
+        getJSON(`${root}/${id}/specifications.json`).catch(() => null),
+        getJSON(`${root}/${id}/forecast.json`).catch(() => null),
+      ]);
+      const item = parseTyphoon(spec, forecast);
+      return { item, incomplete: !spec || !forecast };
+    }));
+    return {
+      items: entries.map(({ item }) => item).filter(Boolean),
+      incomplete: entries.some(({ incomplete }) => incomplete),
+      unreadable: entries.some(({ item, incomplete }) => !item && !incomplete),
+    };
+  }, STALE_MS);
+}
+
+const loadTyphoons = typhoonLoader(TYPHOON_DATA);
+const loadMockTyphoons = typhoonLoader('./dev-samples/typhoon_mock');
 
 /* ---------- 表示 ---------- */
 const DOW = ['日', '月', '火', '水', '木', '金', '土'];
@@ -298,6 +501,7 @@ function renderForecast() {
   $('todayWeather').hidden = !f;
   $('shareWeather').hidden = !f;
   if (!f) {
+    $('hourChart').hidden = true;
     $('lifeGuide').hidden = true;
     $('hourlyList').replaceChildren();
     $('weekList').replaceChildren();
@@ -310,7 +514,7 @@ function renderForecast() {
   const w = wx(c.weather_code, night);
   $('nowIcon').textContent = w.icon;
   $('nowTemp').textContent = r0(c.temperature_2m) + '°';
-  $('nowLabel').textContent = `${w.label}・体感 ${r0(c.apparent_temperature)}°`;
+  $('nowLabel').textContent = `予報 ${w.label}・体感 ${r0(c.apparent_temperature)}°`;
   document.querySelector('.now-card').classList.toggle('night', night);
   const precipitation = todayPrecipitation(f, today);
   $('nowHiLo').innerHTML = `今日 <span class="hi">最高 ${r0(d.temperature_2m_max[today])}°</span> / 最低 ${r0(d.temperature_2m_min[today])}°`;
@@ -333,6 +537,7 @@ function renderForecast() {
   ];
   $('nowGrid').innerHTML = cells.map(([k, v]) => `<div class="cell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
   renderHourChart(h, i0);
+  updateHourChartNow(f);
   renderLifeGuide(f, today, precipitation);
   renderHourly(h, i0);
   renderWeek(d, h, today);
@@ -424,38 +629,59 @@ function rainOutlook(f, i0, reference = f.current.time) {
 function renderHourChart(h, start) {
   $('hourChart').hidden = start < 0;
   if (start < 0) return;
-  const end = Math.min(start + 24, h.time.length);
-  const step = 57;
+  const end = Math.min(start + 48, h.time.length);
+  const step = CHART_STEP;
   const width = (end - start) * step;
   const temps = h.temperature_2m.slice(start, end).filter(Number.isFinite);
   const min = Math.min(...temps), range = Math.max(4, Math.max(...temps) - min);
   const maxRain = Math.max(1, ...h.precipitation.slice(start, end).filter(Number.isFinite));
-  const baseline = 192;
-  let series = '', line = '', previous = false;
+  const baseline = 198;
+  let series = '', line = '', probabilityLine = '', previousTemp = false, previousProbability = false;
   for (let i = start; i < end; i++) {
     const x = (i - start + 0.5) * step;
     const t = parseLocal(h.time[i]);
     const w = wx(h.weather_code[i], h.is_day[i] === 0);
-    const temp = h.temperature_2m[i], rain = h.precipitation[i];
+    const temp = h.temperature_2m[i], rain = h.precipitation[i], probability = h.precipitation_probability[i];
     const y = Number.isFinite(temp) ? Math.round(125 - (temp - min) / range * 49) : null;
-    const bar = rain > 0 ? Math.max(2, Math.round(rain / maxRain * 35)) : 0;
-    const label = i === start ? '今' : t.hh === 0 ? `${t.m}/${t.d}` : `${t.hh}時`;
+    const probabilityY = Number.isFinite(probability) ? baseline - probability / 100 * 48 : null;
+    const bar = rain > 0 ? Math.max(2, Math.round(rain / maxRain * 48)) : 0;
+    const date = i === start || h.time[i].slice(0, 10) !== h.time[i - 1].slice(0, 10);
     series += `<g>
-      <title>${t.m}/${t.d} ${t.hh}時 ${w.label}、気温 ${r0(temp)}℃、降水量 ${r1(rain)}mm</title>
-      ${i !== start && t.hh === 0 ? `<line x1="${x - step / 2}" x2="${x - step / 2}" y1="2" y2="${baseline}" class="chart-midnight"/>` : ''}
-      <text x="${x}" y="21" class="chart-time">${label}</text>
-      <text x="${x}" y="48" class="chart-icon">${w.icon}</text>
+      <title>${t.m}/${t.d} ${t.hh}時 ${w.label}、気温 ${r0(temp)}℃、降水量 ${r1(rain)}mm、降水確率 ${percent(probability)}</title>
+      ${date ? `<line x1="${x - step / 2}" x2="${x - step / 2}" y1="2" y2="${baseline}" class="chart-midnight"/>
+      <text x="${x}" y="16" class="chart-date">${t.m}/${t.d}</text>` : ''}
+      <text x="${x}" y="36" class="chart-time">${t.hh}時</text>
+      <text x="${x}" y="62" class="chart-icon">${w.icon}</text>
       ${y === null ? '' : `<circle cx="${x}" cy="${y}" r="3.5" class="chart-dot"/><text x="${x}" y="${y - 10}" class="chart-temp">${r0(temp)}°</text>`}
       ${bar ? `<rect x="${x - 11}" y="${baseline - bar}" width="22" height="${bar}" rx="2" class="chart-rain"/>
-        <text x="${x}" y="${baseline - bar - 4}" class="chart-rain-label">${r1(rain)}</text>` : ''}
+        <text x="${x}" y="216" class="chart-rain-label">${r1(rain)}</text>` : ''}
+      ${probabilityY === null ? '' : `<circle cx="${x}" cy="${probabilityY}" r="2.5" class="chart-prob-dot"/>
+      <text x="${x}" y="235" class="chart-prob-label">${percent(probability)}</text>`}
     </g>`;
-    if (y !== null) line += `${previous ? 'L' : 'M'}${x},${y} `;
-    previous = y !== null;
+    if (y !== null) line += `${previousTemp ? 'L' : 'M'}${x},${y} `;
+    if (probabilityY !== null) probabilityLine += `${previousProbability ? 'L' : 'M'}${x},${probabilityY} `;
+    previousTemp = y !== null;
+    previousProbability = probabilityY !== null;
   }
-  $('hourChartScroll').innerHTML = `<svg width="${width}" height="202" role="img" aria-label="現在の時間帯から24時間の気温と降水量">
+  $('hourChartScroll').innerHTML = `<svg width="${width}" height="244" role="img" aria-label="最大48時間の気温・降水量・降水確率">
     <line x1="0" x2="${width}" y1="${baseline}" y2="${baseline}" class="chart-baseline"/>
+    <line y1="41" y2="${baseline}" class="chart-now" data-start="${Date.parse(h.time[start] + 'Z')}" data-width="${width}" hidden=""/>
     <path d="${line}" class="chart-line"/>${series}
+    <path d="${probabilityLine}" class="chart-prob-line"/>
   </svg>`;
+}
+
+function updateHourChartNow(f) {
+  const marker = $('hourChartScroll').querySelector('.chart-now');
+  if (!marker || !f) return;
+  const now = Number.isFinite(f.utc_offset_seconds) ? Date.now() + f.utc_offset_seconds * 1000 : Date.parse(f.current.time + 'Z');
+  const x = (now - Number(marker.dataset.start)) / 3600000 * CHART_STEP;
+  const visible = x >= 0 && x < Number(marker.dataset.width);
+  marker.toggleAttribute('hidden', !visible);
+  if (visible) {
+    marker.setAttribute('x1', Math.max(2, x));
+    marker.setAttribute('x2', Math.max(2, x));
+  }
 }
 
 function lifeGuides(f, today, precipitation) {
@@ -520,11 +746,14 @@ function lifeGuides(f, today, precipitation) {
 function renderLifeGuide(f, today, precipitation) {
   $('lifeGuide').hidden = today < 0;
   if (today < 0) return;
+  const pmNotice = sourceNotice('pm25');
+  const hasPm = state.pm25?.date === f.daily.time[today];
   $('lifeCards').innerHTML = lifeGuides(f, today, precipitation).map(([icon, label, value, detail, note = 'アプリの目安']) => `
     <article class="life-card">
       <h3><span aria-hidden="true">${icon}</span> ${label}</h3>
       <strong>${value}</strong><p>${detail}</p><small>${note}</small>
-    </article>`).join('');
+      ${label === 'PM2.5' && state.sources.pm25 === 'error' ? pmNotice : ''}
+    </article>`).join('') + (!hasPm && pmNotice ? `<article class="life-card"><h3>PM2.5</h3>${pmNotice}</article>` : '');
 }
 
 function renderHourly(h, i0) {
@@ -564,8 +793,9 @@ function renderWeek(d, h, today) {
     const date = d.time[i], id = 'week-' + date, open = expanded.has(date);
     const grade = state.jmaForecast?.reliabilities?.[date];
     hasReliability ||= ['A', 'B', 'C'].includes(grade);
+    const summary = `${label} ${t.m}月${t.d}日、${ww.label}、最高${r0(d.temperature_2m_max[i])}度、最低${r0(d.temperature_2m_min[i])}度、降水確率 ${percent(d.precipitation_probability_max[i])}`;
     wk += `<article class="week-card">
-      <button type="button" class="wrow" data-date="${date}" aria-expanded="${open}" aria-controls="${id}">
+      <button type="button" class="wrow" data-date="${date}" aria-label="${esc(summary)}" aria-expanded="${open}" aria-controls="${id}">
         <span class="d ${cls}">${label}<small>${t.m}/${t.d}</small></span>
         <span class="i" aria-hidden="true">${ww.icon}</span>
         <span class="w">${ww.label}<small>☂ ${r0(d.precipitation_probability_max[i])}%${mm >= 0.1 ? ` ・ ${r1(mm)}mm` : ''}
@@ -603,8 +833,12 @@ function weekDetail(d, h, day) {
 
 function renderJmaForecast(data) {
   const box = $('jmaForecast');
-  box.hidden = !data?.days.some((d) => d.text || d.slots.length);
-  if (box.hidden) { box.innerHTML = ''; return; }
+  const notice = sourceNotice('jmaForecast', data?.overviewUnavailable ? '天気概況を取得できませんでした。' : undefined);
+  box.hidden = !notice && !data?.days.some((d) => d.text || d.slots.length);
+  if (!data) {
+    box.innerHTML = notice ? `<h2 class="sec-title">気象庁の天気予報</h2><div class="jma-card">${notice}</div>` : '';
+    return;
+  }
   const days = data.days.map(({ label, text, slots }) => `<div class="jma-day">
     <h3>${label}</h3>
     <p>${text ? esc(text) : '天気の発表なし'}</p>
@@ -622,34 +856,114 @@ function renderJmaForecast(data) {
       ${days}
       ${overview ? `<div class="jma-overview"><h3>天気概況</h3><p class="jma-preview">${esc(preview || overview)}</p>
         ${sentences.length > 3 ? `<details id="jmaOverviewMore"${open ? ' open' : ''}><summary><span class="more-text">続きを読む</span><span class="less-text">閉じる</span></summary><p>${esc(overview)}</p></details>` : ''}</div>` : ''}
-      <a class="jma-source" href="${href}" target="_blank" rel="noopener">気象庁で見る</a>
+      ${state.sources.jmaForecast === 'loading' ? '' : notice}
+      <a class="jma-source source-link" href="${href}" target="_blank" rel="noopener">気象庁で見る</a>
     </div>`;
 }
 
 function renderWarnings() {
   const box = $('warnings');
   const w = state.warnings;
-  if (!w) { box.hidden = true; return; }
-  box.hidden = false;
-  if (w.outside) { box.innerHTML = '<div class="warn-none">この地点は気象庁の警報・注意報の対象外です（国外など）。</div>'; return; }
-  if (w.error) { box.innerHTML = `<div class="warn-none">警報・注意報を取得できませんでした。<a href="https://www.jma.go.jp/bosai/warning/" target="_blank" rel="noopener">気象庁で確認</a></div>`; return; }
-  const link = `https://www.jma.go.jp/bosai/warning/#area_type=class20s&area_code=${w.area.code}&lang=ja`;
-  const when = w.reportDatetime ? new Date(w.reportDatetime) : null;
-  const whenTxt = when ? `${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())} 気象庁発表` : '';
-  const notice = state.cachedWarnings ? '<div class="warn-cache">保存済みの警報・注意報です。最新の発表は気象庁で確認してください。</div>' : '';
-  if (!w.list.length) {
-    const status = state.cachedWarnings ? '保存時点で発表なし' : '警報・注意報は出ていません';
-    box.innerHTML = `${notice}<div class="warn-none">${esc(w.area.name)}：${status}（${whenTxt}）<a href="${link}" target="_blank" rel="noopener">詳細</a></div>`;
+  const error = state.sources.warnings === 'error';
+  const feedback = sourceNotice('warnings');
+  if (!w) {
+    box.hidden = !feedback;
+    box.innerHTML = feedback ? `<div class="jma-card"><h2 class="source-heading">警報・注意報</h2>${feedback}
+      ${error ? '<a class="source-link" href="https://www.jma.go.jp/bosai/warning/" target="_blank" rel="noopener">気象庁で確認</a>' : ''}</div>` : '';
     return;
   }
-  box.innerHTML = notice + w.list.map((k) =>
-    `<a class="warn lv${k.level / 10}" href="${link}" target="_blank" rel="noopener"><div><b>${esc(k.name)}</b><small>${esc(w.area.name)}・${esc(k.status)}・${whenTxt}</small></div><span class="go">›</span></a>`
+  box.hidden = false;
+  const retry = error ? feedback : '';
+  if (w.outside) { box.innerHTML = `<div class="warn-none">この地点は気象庁の警報・注意報の対象外です（国外など）。</div>${retry}`; return; }
+  const link = `https://www.jma.go.jp/bosai/warning/#area_type=class20s&area_code=${w.area.code}&lang=ja`;
+  const when = jmaTime(w.reportDatetime);
+  const notice = state.cachedWarnings ? '<div class="warn-cache">保存済みの警報・注意報です。最新の発表は気象庁で確認してください。</div>' : '';
+  const status = state.cachedWarnings ? '保存時点で発表なし' : '警報・注意報は出ていません';
+  const empty = w.list.some((k) => !INACTIVE.includes(k.status)) ? '' :
+    `<div class="warn-none">${esc(w.area.name)}：${status}${when ? `（${when}）` : ''} <a class="source-link" href="${link}" target="_blank" rel="noopener">警報・注意報の詳細</a></div>`;
+  const rows = w.list.map((k) =>
+    `<a class="warn ${INACTIVE.includes(k.status) ? 'warn-inactive' : `lv${k.level / 10}`}" href="${link}" target="_blank" rel="noopener">
+      <div><b>${esc(k.name)}</b><small>${[w.area.name, k.status, jmaTime(k.at ?? w.reportDatetime)].filter(Boolean).map(esc).join('・')}</small>
+      ${k.details?.length ? `<small>${k.details.map(esc).join(' ／ ')}</small>` : ''}</div><span class="go" aria-hidden="true">›</span></a>`
   ).join('');
+  const open = $('warningHeadlines')?.open;
+  const headlines = w.headlines?.length ? `<details class="jma-card warning-headlines" id="warningHeadlines"${open ? ' open' : ''}>
+    <summary>発表中の警報・注意報の見出し（${w.headlines.length}件）</summary>
+    <ul>${w.headlines.map(({ text, at }) => `<li><time datetime="${esc(at)}">${jmaTime(at)}</time>${esc(text)}</li>`).join('')}</ul></details>` : '';
+  box.innerHTML = notice + empty + rows + headlines + retry;
+}
+
+function jmaTime(value) {
+  const match = typeof value === 'string' && value.match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+  return match ? `${Number(match[1])}月${Number(match[2])}日 ${match[3]}` : '';
+}
+
+function renderAmedas() {
+  const box = $('amedas'), data = state.amedas;
+  const notice = sourceNotice('amedas');
+  box.hidden = !data && !notice;
+  const fields = [
+    ['気温', 'temp', (v) => `${r1(v)}℃`],
+    ['湿度', 'humidity', (v) => `${v}%`],
+    ['1時間降水量', 'precipitation1h', (v) => `${r1(v)} mm`],
+    ['風向', 'windDirection', amedasWindDirection],
+    ['風速', 'wind', (v) => `${r1(v)} m/s`],
+    ['日照（1時間）', 'sun1h', (v) => `${Math.round(v * 60)}分`],
+    ['日照（10分間）', 'sun10m', (v) => `${v}分`],
+  ];
+  const stations = data?.stations.map(({ name, distance, values }, i) => {
+    const metrics = fields.flatMap(([label, key, format]) => {
+      if (key === 'sun10m' && amedasValue(values?.sun1h) !== null) return [];
+      const value = amedasValue(values?.[key]);
+      const display = value === null ? null : format(value);
+      return display ? [`<div><dt>${label}</dt><dd>${display}</dd></div>`] : [];
+    });
+    return `<div class="observation-station">
+      <h3>${esc(name)} <small>${i === 0 ? '最寄り' : '気温を観測する最寄り'}・${r1(distance / 1000)} km</small></h3>
+      ${metrics.length ? `<dl class="source-metrics">${metrics.join('')}</dl>` : '<p class="note">表示できる観測値がありません。</p>'}
+    </div>`;
+  }).join('') ?? '';
+  box.innerHTML = box.hidden ? '' : `<h2 class="sec-title">観測（アメダス）</h2><div class="jma-card">
+    ${data ? `<time class="note" datetime="${esc(data.time)}">${jmaTime(data.time)} 観測（日本時間）</time>` : ''}
+    ${stations}${!data || state.sources.amedas === 'error' ? notice : ''}
+  </div>`;
+}
+
+function typhoonPositionText(point) {
+  return point ? `${point.lat < 0 ? '南緯' : '北緯'}${r1(Math.abs(point.lat))}°、${point.lon < 0 ? '西経' : '東経'}${r1(Math.abs(point.lon))}°` : '';
+}
+
+function renderTyphoons() {
+  const box = $('typhoons'), data = state.typhoons, status = state.sources.typhoons;
+  const items = status === 'error' ? [] : data?.items ?? [];
+  box.hidden = !items.length && status !== 'loading' && status !== 'error' && !(data?.incomplete || data?.unreadable);
+  const place = currentPlace();
+  const articles = items.map((item) => {
+    const fields = [
+      ['現在の位置', [item.positionName, typhoonPositionText(item.position)].filter(Boolean).join('・'), 'typhoon-location'],
+      ['中心気圧', item.pressure != null ? `${item.pressure} hPa` : ''],
+      ['最大風速', item.windSpeed != null ? `${item.windSpeed} m/s` : ''],
+      ['進行方向', item.direction],
+      ['進路予報', [jmaTime(item.nextTime), item.nextName, typhoonPositionText(item.nextPosition)].filter(Boolean).join('・'), 'typhoon-location'],
+      ['選択地点から', item.position && validCoordinates(place) ? `約 ${Math.round(distanceMeters(place, item.position) / 1000)} km` : ''],
+    ];
+    const title = item.typhoonNumber ? `台風第${item.typhoonNumber}号` : '台風';
+    return `<article class="observation-station"><h3>${esc(title)}${item.name ? `（${esc(item.name)}）` : ''}</h3>
+      <dl class="source-metrics">${fields.filter(([, value]) => value).map(([key, value, className]) => `
+        <div${className ? ` class="${className}"` : ''}><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl></article>`;
+  }).join('');
+  const notice = status === 'loading' && !items.length ? sourceNotice('typhoons')
+    : status === 'error' || data?.incomplete ? retryButton('typhoons') : '';
+  box.innerHTML = box.hidden ? '' : `<h2 class="sec-title">台風情報${typhoonDataRoot() !== TYPHOON_DATA ? '（架空の見本）' : ''}</h2>
+    <div class="jma-card">${articles}${notice}
+      <a class="source-link" href="${TYPHOON_LINK}" target="_blank" rel="noopener">気象庁の台風情報を開く</a>
+    </div>`;
 }
 
 function renderHeader() {
   const p = currentPlace();
   $('placeName').textContent = p ? displayPlace(p) : '地点を選ぶ';
+  $('placeBtn').setAttribute('aria-label', p ? `${displayPlace(p)}、地点の管理を開く` : '地点を選ぶ');
   if (state.fetchedAt) {
     const t = new Date(state.fetchedAt);
     $('updated').textContent = `${pad(t.getHours())}:${pad(t.getMinutes())} 更新`;
@@ -699,6 +1013,25 @@ function showMessage(html) {
 }
 
 /* ---------- 読み込み ---------- */
+const SOURCE_LABELS = {
+  forecast: 'Open-Meteoの天気予報', warnings: '警報・注意報', jmaForecast: '気象庁の天気予報',
+  pm25: 'PM2.5', amedas: 'アメダス', typhoons: '台風情報', radar: '雨雲レーダー', thunder: '雷データ',
+};
+
+function retryButton(source) {
+  return `<button type="button" class="small-btn" data-retry="${source}" aria-label="${SOURCE_LABELS[source]}の取得を再試行">再試行</button>`;
+}
+
+function failedSource(source, message = '取得できませんでした。') {
+  return `<div class="source-feedback"><span>${message}</span>${retryButton(source)}</div>`;
+}
+
+function sourceNotice(source, message) {
+  const status = state.sources[source];
+  if (status === 'loading') return '<div class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
+  return status === 'error' || status === 'partial' ? failedSource(source, message) : '';
+}
+
 function restoreLegacyCache() {
   const legacy = store.get('cache', null);
   const place = legacy && state.places.find((p) => p.id === legacy.id);
@@ -729,11 +1062,18 @@ function applyPlaceCache(p) {
   state.jmaForecast = entry?.jmaForecast ?? null;
   state.cachedWarnings = Boolean(state.warnings);
   state.pm25 = null;
+  state.amedas = null;
+  state.typhoons = null;
+  state.sources = {};
+  sourceRequests = {};
+  lastAmedasAttempt = 0;
   state.offline = navigator.onLine === false;
   renderHeader();
   renderForecast();
   renderWarnings();
   renderJmaForecast(state.jmaForecast);
+  renderAmedas();
+  renderTyphoons();
 }
 
 function cachePlaceData(p, data) {
@@ -742,12 +1082,94 @@ function cachePlaceData(p, data) {
   persistCache();
 }
 
-let activeRefresh = null;
+let activeRefresh = null, sourceRequests = {}, lastAmedasAttempt = 0;
+const WEATHER_SOURCES = ['forecast', 'warnings', 'jmaForecast', 'pm25', 'amedas', 'typhoons'];
+
+function renderWeatherSource(source) {
+  const f = state.forecast;
+  switch (source) {
+    case 'forecast':
+      showMessage(state.sources.forecast === 'loading' && f ? '' : sourceNotice('forecast', 'Open-Meteoの天気予報を取得できませんでした。'));
+      renderHeader();
+      if (state.sources.forecast !== 'loading') renderForecast();
+      break;
+    case 'warnings': renderWarnings(); break;
+    case 'jmaForecast':
+      renderJmaForecast(state.jmaForecast);
+      if (f && state.sources.jmaForecast !== 'loading') renderWeek(f.daily, f.hourly, todayIndex(f));
+      break;
+    case 'pm25':
+      if (f) renderLifeGuide(f, todayIndex(f), todayPrecipitation(f));
+      break;
+    case 'amedas': renderAmedas(); break;
+    case 'typhoons': renderTyphoons(); break;
+  }
+}
+
+async function refreshSources(place, sources, force) {
+  const requests = sourceRequests;
+  const isCurrent = () => requests === sourceRequests && currentPlace() === place;
+  let jma;
+  const resolveArea = () => jma ??= resolveJma(place).then((area) => {
+    if (place.geo && isCurrent()) updateGeoName(place, area);
+    return area;
+  });
+  const loaders = {
+    forecast: () => fetchForecast(place),
+    warnings: () => resolveArea().then(fetchWarnings),
+    jmaForecast: () => resolveArea().then(fetchJmaForecast),
+    pm25: () => fetchPm25(place),
+    amedas: () => fetchAmedas(place, force),
+    typhoons: () => (typhoonDataRoot() === TYPHOON_DATA ? loadTyphoons : loadMockTyphoons)(force),
+  };
+  const updates = sources.filter((source) => !requests[source]);
+  if (!updates.length) return;
+  $('refreshStatus').textContent = `${updates.map((source) => SOURCE_LABELS[source]).join('、')}を読み込んでいます。`;
+  const results = await Promise.all(updates.map(async (source) => {
+    const request = requests[source] = {};
+    const stillCurrent = () => isCurrent() && requests[source] === request;
+    if (source === 'amedas') lastAmedasAttempt = Date.now();
+    state.sources[source] = 'loading';
+    renderWeatherSource(source);
+    try {
+      const data = await loaders[source]();
+      if (!stillCurrent()) return;
+      state[source] = data;
+      state.sources[source] = data?.incomplete || data?.unreadable || data?.overviewUnavailable ? 'partial' : 'ready';
+      if (source === 'forecast') {
+        state.fetchedAt = Date.now();
+        state.offline = false;
+        cachePlaceData(place, { at: state.fetchedAt, forecast: data });
+      }
+      if (source === 'warnings') state.cachedWarnings = navigator.onLine === false;
+      if (source === 'warnings' || source === 'jmaForecast') cachePlaceData(place, { [source]: data });
+    } catch (e) {
+      if (!stillCurrent()) return;
+      state.sources[source] = 'error';
+      if (source === 'forecast') state.offline = navigator.onLine === false || Boolean(state.forecast);
+      if (source === 'warnings') state.cachedWarnings = Boolean(state.warnings);
+    } finally {
+      if (stillCurrent()) {
+        delete requests[source];
+        renderWeatherSource(source);
+      }
+    }
+    return [source, state.sources[source]];
+  }));
+  if (!isCurrent()) return;
+  const updated = results.filter((result) => result?.[1] === 'ready').map(([source]) => SOURCE_LABELS[source]);
+  const failed = results.filter((result) => result && result[1] !== 'ready').map(([source]) => SOURCE_LABELS[source]);
+  $('refreshStatus').textContent = [
+    updated.length ? `${updated.join('、')}を更新しました。` : '',
+    failed.length ? `${failed.join('、')}の一部または全部を取得できませんでした。` : '',
+  ].join(' ');
+}
+
 async function refresh(force = false, locate = true) {
   const p = currentPlace();
   renderHeader();
   if (!p) {
-    showMessage('はじめに地点を選んでください。<br><button class="geo-btn" id="firstPick">📍 地点を選ぶ</button>');
+    showMessage('はじめに地点を選んでください。<br><button class="geo-btn" id="firstPick" aria-label="地点を選ぶ">📍 地点を選ぶ</button>');
     $('firstPick').onclick = openPlaces;
     return;
   }
@@ -756,7 +1178,7 @@ async function refresh(force = false, locate = true) {
       state.cachedWarnings = true;
       renderWarnings();
     }
-    showMessage('');
+    if (!state.forecast) showMessage('');
     return;
   }
   if (activeRefresh?.place === p) return;
@@ -764,7 +1186,7 @@ async function refresh(force = false, locate = true) {
   const request = { place: p };
   activeRefresh = request;
   const isCurrent = () => activeRefresh === request && currentPlace() === p;
-  if (!state.forecast) showMessage('予報を読み込んでいます…');
+  if (!state.forecast) showMessage('<div class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>');
   $('refreshBtn').classList.add('spin');
   try {
     if (p.geo && locate) await getPosition().then((pos) => {
@@ -777,56 +1199,8 @@ async function refresh(force = false, locate = true) {
       showMessage('現在地を取得できませんでした。位置情報の設定を確認するか、地点を検索してください。');
       return;
     }
-    if (!state.forecast) showMessage('予報を読み込んでいます…');
     if (state.view === 'radar' && p.geo) radar.center(p);
-    const jma = resolveJma(p).then((area) => {
-      if (p.geo && isCurrent()) updateGeoName(p, area);
-      return area;
-    });
-    await Promise.all([
-      fetchForecast(p).then((forecast) => {
-        if (!isCurrent()) return;
-        state.forecast = forecast;
-        state.fetchedAt = Date.now();
-        state.offline = false;
-        cachePlaceData(p, { at: state.fetchedAt, forecast });
-        showMessage('');
-        renderHeader();
-        renderForecast();
-      }, () => {
-        if (!isCurrent()) return;
-        state.offline = true;
-        showMessage('');
-        renderHeader();
-        if (state.forecast) renderForecast();
-      }),
-      jma.then(fetchWarnings).then((warnings) => {
-        if (!isCurrent()) return;
-        state.warnings = warnings;
-        state.cachedWarnings = navigator.onLine === false;
-        cachePlaceData(p, { warnings });
-        renderWarnings();
-      }, () => {
-        if (!isCurrent()) return;
-        state.cachedWarnings = Boolean(state.warnings && !state.warnings.error);
-        state.warnings ||= { error: true };
-        renderWarnings();
-      }),
-      jma.then(fetchJmaForecast).then((data) => {
-        if (!isCurrent()) return;
-        state.jmaForecast = data;
-        cachePlaceData(p, { jmaForecast: data });
-        renderJmaForecast(data);
-        const f = state.forecast;
-        if (f) renderWeek(f.daily, f.hourly, todayIndex(f));
-      }, () => { /* 保存済みの気象庁予報があれば残す */ }),
-      fetchPm25(p).catch(() => null).then((data) => {
-        if (!isCurrent()) return;
-        state.pm25 = data;
-        const f = state.forecast;
-        if (f) renderLifeGuide(f, todayIndex(f), todayPrecipitation(f));
-      }),
-    ]);
+    await refreshSources(p, WEATHER_SOURCES, force);
   } finally {
     if (activeRefresh === request) {
       activeRefresh = null;
@@ -836,14 +1210,23 @@ async function refresh(force = false, locate = true) {
 }
 
 function getPosition() {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) { reject(new Error('この端末では現在地を使えません')); return; }
+  // まず低精度（電池にやさしい）で試し、取れなければ GPS を使う高精度でもう一度試す。
+  // 電波の弱い場所や、ネットワーク位置が使えない端末では低精度だけだと時間切れになる。
+  const once = (opts) => new Promise((resolve, reject) => {
     navigator.geolocation.getCurrentPosition(
       (pos) => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
-      (err) => reject(new Error(err.code === 1 ? '位置情報の利用が許可されていません' : '現在地を取得できませんでした')),
-      { enableHighAccuracy: false, timeout: 12000, maximumAge: 10 * 60 * 1000 }
+      (err) => reject(err),
+      opts
     );
   });
+  const toError = (err) => new Error(err && err.code === 1 ? '位置情報の利用が許可されていません' : '現在地を取得できませんでした');
+  if (!navigator.geolocation) return Promise.reject(new Error('この端末では現在地を使えません'));
+  return once({ enableHighAccuracy: false, timeout: 10000, maximumAge: 10 * 60 * 1000 })
+    .catch((err) => {
+      if (err && err.code === 1) throw err;
+      return once({ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    })
+    .catch((err) => { throw toError(err); });
 }
 function setGeoCoordinates(p, pos) {
   const moved = !validCoordinates(p) || locationKey(p) !== locationKey(pos);
@@ -1089,10 +1472,17 @@ function uniquePlaces(incoming, existing) {
 }
 
 function appUrl() {
+  if (ANDROID) return PUBLIC_APP_URL;
   return location.origin === 'null' ? location.href.split(/[?#]/)[0] : location.origin + location.pathname;
 }
 
 async function shareOrCopy(data, clipboardText) {
+  if (typeof ANDROID?.share === 'function') {
+    try {
+      ANDROID.share([data.text, data.url].filter(Boolean).join('\n') || clipboardText);
+      return 'shared';
+    } catch (e) { /* 共有シートを開けない場合は既存の共有手段を試す */ }
+  }
   if (navigator.share) {
     try {
       await navigator.share(data);
@@ -1279,10 +1669,11 @@ const radar = {
   thunderFrames: [], thunderLayer: null, thunderUrl: '', thunderLoading: false, thunderError: false, thunderLoadedAt: 0,
   init() {
     if (this.map) return;
-    if (!window.L) { this.setStatus('地図を読み込めませんでした。'); return; }
+    if (!window.L) { this.setStatus('地図を読み込めませんでした。', 'retry'); return; }
     const EvenZoomTileLayer = evenZoomLayer();
     this.TileLayer = EvenZoomTileLayer;
-    this.map = L.map('map', { zoomControl: true, attributionControl: true, minZoom: 4, maxZoom: 13 });
+    this.map = L.map('map', { zoomControl: false, attributionControl: true, minZoom: 4, maxZoom: 13 });
+    L.control.zoom({ zoomInTitle: '地図を拡大', zoomOutTitle: '地図を縮小' }).addTo(this.map);
     L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
       maxZoom: 13, maxNativeZoom: 18,
       attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a> | 雨雲: <a href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener">気象庁</a>',
@@ -1307,9 +1698,11 @@ const radar = {
     if (this.marker) this.marker.setLatLng([p.lat, p.lon]);
     else this.marker = L.circleMarker([p.lat, p.lon], { radius: 6, color: '#fff', weight: 2, fillColor: '#2f6fd6', fillOpacity: 1 }).addTo(this.map);
   },
-  setStatus(text) {
+  setStatus(text, action) {
     $('radarStatus').textContent = text;
     $('radarStatus').hidden = !text;
+    $('radarRetry').hidden = action !== 'retry';
+    $('radarSkeleton').hidden = action !== 'loading';
   },
   activate() {
     if (!this.map || document.visibilityState === 'hidden' || this.refreshTimer) return;
@@ -1329,7 +1722,7 @@ const radar = {
   async load(force) {
     if (this.loading || (!force && Date.now() - this.loadedAt < RADAR_REFRESH_MS)) return;
     this.loading = true;
-    if (!this.frames.length) this.setStatus('雨雲データを読み込んでいます…');
+    if (!this.frames.length) this.setStatus('雨雲データを読み込んでいます…', 'loading');
     try {
       const [past, fut] = await Promise.all([
         getJSON(`${NOWCAST}/targetTimes_N1.json`),
@@ -1354,7 +1747,7 @@ const radar = {
       this.show(sameTime < 0 ? this.nowIdx : sameTime);
       this.setStatus('');
     } catch (e) {
-      this.setStatus(this.frames.length ? '雨雲データを更新できませんでした。前回の内容を表示しています。' : '雨雲データを取得できませんでした。');
+      this.setStatus(this.frames.length ? '雨雲データを更新できませんでした。前回の内容を表示しています。' : '雨雲データを取得できませんでした。', 'retry');
     } finally {
       this.loading = false;
     }
@@ -1379,6 +1772,7 @@ const radar = {
   },
   showThunder() {
     const enabled = $('radarThunder').checked;
+    $('thunderRetry').hidden = !enabled || this.thunderLoading || !this.thunderError;
     $('thunderLegend').hidden = !enabled;
     const rain = this.frames[this.idx];
     const frame = enabled && rain ? closestThunderFrame(this.thunderFrames, rain.validtime) : null;
@@ -1440,9 +1834,9 @@ const radar = {
 /* ---------- 画面切り替え ---------- */
 async function openRadar() {
   if (!radar.map) {
-    radar.setStatus('地図を読み込んでいます…');
+    radar.setStatus('地図を読み込んでいます…', 'loading');
     try { await loadLeaflet(); }
-    catch (e) { radar.setStatus('地図を読み込めませんでした。'); return; }
+    catch (e) { radar.setStatus('地図を読み込めませんでした。', 'retry'); return; }
     if (state.view !== 'radar') return;
     radar.init();
   }
@@ -1455,7 +1849,12 @@ async function openRadar() {
 function setView(v) {
   state.view = v; store.set('view', v);
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  document.querySelectorAll('.tabs button').forEach((b) => {
+    const active = b.dataset.view === v;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   $('warnings').style.display = v === 'radar' ? 'none' : '';
   if (v === 'radar') openRadar();
   else radar.deactivate();
@@ -1463,6 +1862,13 @@ function setView(v) {
 }
 
 /* ---------- 起動 ---------- */
+window.sorayomiBack = () => {
+  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (!dialog) return false;
+  dialog.close();
+  return true;
+};
+
 function boot() {
   if (!state.places.some((p) => p.id === state.defaultId)) state.defaultId = null;
   restoreLegacyCache();
@@ -1488,6 +1894,18 @@ function boot() {
     if (state.view === 'radar') {
       if (radar.map) radar.update(true);
       else openRadar();
+    }
+  });
+  $('main').addEventListener('click', (e) => {
+    const source = e.target.closest('button[data-retry]')?.dataset.retry;
+    if (!source) return;
+    if (source === 'radar') {
+      if (radar.map) radar.load(true);
+      else openRadar();
+    } else if (source === 'thunder') radar.loadThunder(true);
+    else {
+      const place = currentPlace();
+      if (source === 'typhoons' || validCoordinates(place)) refreshSources(place, [source], true);
     }
   });
   $('registerGeo').addEventListener('click', registerCurrentLocation);
@@ -1563,8 +1981,20 @@ function boot() {
 
   window.addEventListener('offline', () => {
     activeRefresh = null;
+    sourceRequests = {};
     $('refreshBtn').classList.remove('spin');
-    refresh(true);
+    for (const source of WEATHER_SOURCES) {
+      if (state.sources[source] !== 'loading') continue;
+      state.sources[source] = 'error';
+      renderWeatherSource(source);
+    }
+    if (state.warnings) {
+      state.cachedWarnings = true;
+      renderWarnings();
+    }
+    renderHeader();
+    if (state.forecast) renderForecast();
+    else if (!$('message').querySelector('[data-retry]')) refresh(true);
   });
   window.addEventListener('online', () => {
     refresh(true);
@@ -1573,7 +2003,16 @@ function boot() {
       else openRadar();
     }
   });
-  window.addEventListener('hashchange', checkPlaceImport);
+  let typhoonRoot = typhoonDataRoot();
+  window.addEventListener('hashchange', () => {
+    checkPlaceImport();
+    const root = typhoonDataRoot();
+    if (typhoonRoot === root) return;
+    typhoonRoot = root;
+    delete sourceRequests.typhoons;
+    state.typhoons = null;
+    refreshSources(currentPlace(), ['typhoons'], true);
+  });
 
   const initialPlace = startupPlaceId();
   state.currentId = initialPlace;
@@ -1581,8 +2020,17 @@ function boot() {
   setView(['now', 'hourly', 'week', 'radar'].includes(state.view) ? state.view : 'now');
   checkPlaceImport();
   refresh(true);
+  if (typhoonRoot !== TYPHOON_DATA && !validCoordinates(currentPlace())) refreshSources(currentPlace(), ['typhoons'], true);
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    updateHourChartNow(state.forecast);
+    const place = currentPlace();
+    if (validCoordinates(place) && navigator.onLine !== false && Date.now() - lastAmedasAttempt >= STALE_MS) {
+      refreshSources(place, ['amedas'], true);
+    }
+  }, 60000);
 
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  if (!ANDROID && 'serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 }

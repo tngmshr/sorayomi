@@ -1,1 +1,8 @@
 dev-samples/
+key.properties
+*.jks
+*.keystore
+build/
+.gradle/
+local.properties
+android/outputs/
