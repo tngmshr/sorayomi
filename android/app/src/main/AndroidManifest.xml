@@ -22,11 +22,34 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".WidgetPlaceActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
         <receiver android:name=".WeatherWidget" android:exported="false" android:label="@string/weather_widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/weather_widget_info" />
+        </receiver>
+        <receiver android:name=".FourDayWidget" android:exported="false" android:label="@string/widget_four_day_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_four_day_info" />
+        </receiver>
+        <receiver android:name=".TemperatureWidget" android:exported="false" android:label="@string/widget_temperature_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_temperature_info" />
+        </receiver>
+        <receiver android:name=".RainWidget" android:exported="false" android:label="@string/widget_rain_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_rain_info" />
         </receiver>
     </application>
 </manifest>

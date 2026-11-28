@@ -2,6 +2,17 @@
 <resources>
     <string name="weather_widget_label">そらよみの天気</string>
     <string name="weather_widget_description">既定地点の天気、気温、降水確率</string>
+    <string name="widget_four_day_label">そらよみ 4日間</string>
+    <string name="widget_four_day_description">4日間の天気、最高・最低気温、降水確率</string>
+    <string name="widget_temperature_label">そらよみ 気温グラフ</string>
+    <string name="widget_temperature_description">過去24時間と今後24時間の気温</string>
+    <string name="widget_rain_label">そらよみ 雨雲</string>
+    <string name="widget_rain_description">雨雲レーダーと3時間先までの降水</string>
+    <string name="widget_choose_place">ウィジェットの地点を選ぶ</string>
+    <string name="widget_apply_place">この地点を使う</string>
+    <string name="widget_refresh">天気を今すぐ更新</string>
+    <string name="widget_map_description">地点周辺の気象庁雨雲レーダー</string>
+    <string name="widget_map_credit">国土地理院・気象庁</string>
     <string name="app_name">そらよみ</string>
     <string name="share_title">そらよみから共有</string>
     <string name="browser_unavailable">リンクを開けるアプリが見つかりませんでした。</string>

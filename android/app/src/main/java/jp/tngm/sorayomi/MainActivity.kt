@@ -293,9 +293,28 @@ class MainActivity : ComponentActivity() {
             synchronized(WeatherState.lock) {
                 if (place != weatherState.place) weatherState.savePlace(place)
                 WeatherWidget.render(this@MainActivity)
+                AdvancedWidgets.renderAll(this@MainActivity)
                 WeatherWork.configure(this@MainActivity, refresh = true)
             }
             return true
+        }
+
+        @JavascriptInterface
+        fun setPlaces(payload: String): Boolean {
+            if (payload.length > 256_000) return false
+            val context = this@MainActivity
+            return synchronized(WeatherState.lock) {
+                val before = AdvancedWidgets.targets(context)
+                val changed = runCatching { WidgetPlaces(context).sync(payload) }.getOrElse { return@synchronized false }
+                if (changed) {
+                    val after = AdvancedWidgets.targets(context)
+                    if (before != after) {
+                        AdvancedWidgets.renderAll(context)
+                        WeatherWork.configure(context, refresh = after.isNotEmpty())
+                    }
+                }
+                true
+            }
         }
 
         @JavascriptInterface
@@ -307,6 +326,7 @@ class MainActivity : ComponentActivity() {
             if (weatherState.showCat == enabled) return@synchronized
             weatherState.showCat = enabled
             WeatherWidget.render(this@MainActivity)
+            AdvancedWidgets.renderAll(this@MainActivity)
             if (enabled && weatherState.place != null && WeatherWidget.hasWidgets(this@MainActivity)) {
                 WeatherWork.enqueueRefresh(this@MainActivity)
             }
@@ -339,8 +359,10 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun refreshWeatherWidget(): String = synchronized(WeatherState.lock) {
-            if (weatherState.place == null) return@synchronized "noPlace"
-            if (!WeatherWidget.hasWidgets(this@MainActivity)) return@synchronized "noWidget"
+            if (AdvancedWidgets.targets(this@MainActivity).isEmpty()) {
+                if (weatherState.place == null) return@synchronized "noPlace"
+                if (!WeatherWidget.hasWidgets(this@MainActivity)) return@synchronized "noWidget"
+            }
             WeatherWork.enqueueRefresh(this@MainActivity)
             "queued"
         }

@@ -6,6 +6,7 @@ import org.json.JSONTokener
 import java.io.IOException
 import java.net.URL
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -14,7 +15,7 @@ import javax.net.ssl.HttpsURLConnection
 import kotlin.math.roundToInt
 
 internal object WeatherData {
-    private fun get(url: String): String {
+    fun get(url: String): String {
         val connection = URL(url).openConnection() as HttpsURLConnection
         return try {
             connection.connectTimeout = 10_000
@@ -30,9 +31,11 @@ internal object WeatherData {
 
     fun forecast(place: WeatherPlace): NativeForecast {
         val data = get("https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}" +
-            "&timezone=auto&forecast_days=2&wind_speed_unit=ms&current=temperature_2m,weather_code,is_day,precipitation,wind_speed_10m" +
-            "&hourly=precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
-            "&minutely_15=precipitation&forecast_minutely_15=7")
+            "&timezone=auto&forecast_days=4&past_hours=24&forecast_hours=26&wind_speed_unit=ms" +
+            "&current=temperature_2m,weather_code,is_day,precipitation,wind_speed_10m" +
+            "&hourly=temperature_2m,weather_code,is_day,precipitation,precipitation_probability" +
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+            "&minutely_15=precipitation&past_minutely_15=4&forecast_minutely_15=14")
         return NativeForecast(JSONObject(data))
     }
 
@@ -41,6 +44,9 @@ internal object WeatherData {
 }
 
 internal val weatherClock: DateTimeFormatter = DateTimeFormatter.ofPattern("H時mm分", Locale.JAPAN)
+private val widgetClock = DateTimeFormatter.ofPattern("HH時mm分", Locale.JAPAN)
+
+internal data class WidgetDay(val date: LocalDate, val code: Int, val high: Double, val low: Double, val rain: Double)
 
 internal class NativeForecast(val data: JSONObject) {
     private val zone = ZoneId.of(data.getString("timezone"))
@@ -49,6 +55,52 @@ internal class NativeForecast(val data: JSONObject) {
     private val daily = data.getJSONObject("daily")
 
     fun localTime(instant: Instant): LocalDateTime = LocalDateTime.ofInstant(instant, zone)
+
+    fun widgetTime(): LocalDateTime? = parseTime(current.optString("time"))
+
+    fun widgetCurrent(): String? {
+        val time = widgetTime() ?: return null
+        val temperature = current.optDouble("temperature_2m").takeIf(Double::isFinite) ?: return null
+        return "${time.format(widgetClock)}現在：${String.format(Locale.JAPAN, "%.1f", temperature)}℃"
+    }
+
+    fun widgetDays(now: Instant): List<WidgetDay> {
+        val start = localTime(now).toLocalDate()
+        return (0L..3L).map { start.plusDays(it) }.map { date ->
+            val index = todayIndex(date.toString()) ?: -1
+            WidgetDay(date, daily.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
+                daily.number("temperature_2m_max", index), daily.number("temperature_2m_min", index),
+                daily.number("precipitation_probability_max", index))
+        }
+    }
+
+    fun widgetTemperatures(anchor: LocalDateTime): TemperatureSeries = temperatureSeries(hourly.timed { index ->
+        WidgetHour(hourly.number("temperature_2m", index).takeIf(Double::isFinite),
+            hourly.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
+            hourly.optJSONArray("is_day")?.optInt(index, 1) != 0)
+    }, anchor)
+
+    fun widgetRain(anchor: LocalDateTime): List<Double?> {
+        val minutes = data.optJSONObject("minutely_15")
+        return rainBand(anchor, minutes?.timed { minutes.number("precipitation", it) }.orEmpty(),
+            hourly.timed { hourly.number("precipitation", it) })
+    }
+
+    fun widgetWeatherKnown(): Boolean = current.optInt("weather_code", -1) >= 0
+
+    private fun JSONObject.number(key: String, index: Int) = optJSONArray(key)?.optDouble(index) ?: Double.NaN
+
+    private fun <T> JSONObject.timed(value: (Int) -> T): Map<LocalDateTime, T> {
+        val times = optJSONArray("time") ?: return emptyMap()
+        return buildMap {
+            for (index in 0 until times.length()) {
+                val time = parseTime(times.optString(index)) ?: continue
+                put(time, value(index))
+            }
+        }
+    }
+
+    private fun parseTime(value: String): LocalDateTime? = runCatching { LocalDateTime.parse(value) }.getOrNull()
 
     fun currentText(): String {
         val weather = weatherName(current.optInt("weather_code", -1), current.optInt("is_day") == 0)
@@ -59,7 +111,7 @@ internal class NativeForecast(val data: JSONObject) {
         val index = todayIndex(localTime(now).toLocalDate().toString()) ?: -1
         return catMood(
             code = current.optInt("weather_code", -1),
-            high = daily.getJSONArray("temperature_2m_max").optDouble(index),
+            high = daily.number("temperature_2m_max", index),
             wind = current.optDouble("wind_speed_10m"),
             night = current.optInt("is_day", -1) == 0,
             warning = warning,
@@ -80,7 +132,7 @@ internal class NativeForecast(val data: JSONObject) {
     }
 
     private fun todayIndex(date: String): Int? {
-        val days = daily.getJSONArray("time")
+        val days = daily.optJSONArray("time") ?: return null
         return (0 until days.length()).firstOrNull { days.optString(it) == date }
     }
 
@@ -114,7 +166,7 @@ internal class NativeForecast(val data: JSONObject) {
     private fun degrees(value: Double): String = if (value.isFinite()) "${value.roundToInt()}°" else "—"
 }
 
-private fun weatherName(code: Int, night: Boolean = false): String = when (code) {
+internal fun weatherName(code: Int, night: Boolean = false): String = when (code) {
     0 -> if (night) "🌙 快晴" else "☀️ 快晴"
     1 -> if (night) "🌙 晴れ" else "🌤️ 晴れ"
     2 -> if (night) "☁️ 晴れ時々くもり" else "⛅ 晴れ時々くもり"

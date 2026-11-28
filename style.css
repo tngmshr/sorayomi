@@ -344,7 +344,9 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .week-stats dd { margin: 0; font-size: .86rem; font-weight: 700; white-space: nowrap; }
 
 .map, .map.leaflet-container { height: clamp(320px, 67vh, 580px); border-radius: 16px; overflow: hidden; background: #e9edf0; z-index: 0; }
-.map .radar-base { filter: saturate(.56); }
+.map .radar-base { filter: saturate(.85); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .map .radar-base { filter: invert(1) hue-rotate(180deg) brightness(.85) saturate(.6); } }
+:root[data-theme="dark"] .map .radar-base { filter: invert(1) hue-rotate(180deg) brightness(.85) saturate(.6); }
 .map.leaflet-container .leaflet-control-attribution { background: var(--card); color: var(--sub); line-height: 1.55; }
 .map.leaflet-container .leaflet-control-attribution a { color: var(--sub); }
 .radar-map { position: relative; isolation: isolate; }

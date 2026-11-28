@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const STALE_MS = 10 * 60 * 1000;
 const RADAR_REFRESH_MS = 5 * 60 * 1000;
 const CHART_STEP = 57;
@@ -1759,12 +1759,23 @@ const radar = {
     this.TileLayer = EvenZoomTileLayer;
     this.map = L.map('map', { zoomControl: false, attributionControl: true, minZoom: 4, maxZoom: 13 });
     this.map.attributionControl.setPrefix(false);
-    L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
-      maxZoom: 13, maxNativeZoom: 18, opacity: 0.8, className: 'radar-base',
-      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a> · <a href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener">気象庁</a>',
+    // 背景は文字と線の少ない OSM Japan の maptiler-basic-ja。読めないときは国土地理院の淡色地図に切り替える
+    const jma = '<a href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener">気象庁</a>';
+    const base = L.tileLayer('https://tile.openstreetmap.jp/styles/maptiler-basic-ja/{z}/{x}/{y}.png', {
+      maxZoom: 13, maxNativeZoom: 18, className: 'radar-base',
+      attribution: '© <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> · ' + jma,
     }).addTo(this.map);
+    let baseErrors = 0;
+    base.on('tileerror', () => {
+      if (++baseErrors < 4 || !this.map.hasLayer(base)) return;
+      this.map.removeLayer(base);
+      L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
+        maxZoom: 13, maxNativeZoom: 18, opacity: 0.8, className: 'radar-base',
+        attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a> · ' + jma,
+      }).addTo(this.map);
+    });
     const p = currentPlace();
-    this.map.setView(validCoordinates(p) ? [p.lat, p.lon] : [35.68, 139.76], 9);
+    this.map.setView(validCoordinates(p) ? [p.lat, p.lon] : [35.68, 139.76], 11);
     const syncZoom = () => {
       $('radarZoomIn').disabled = this.map.getZoom() >= this.map.getMaxZoom();
       $('radarZoomOut').disabled = this.map.getZoom() <= this.map.getMinZoom();
@@ -1972,22 +1983,32 @@ function setView(v) {
 }
 
 /* ---------- 起動 ---------- */
-let androidPlaceSent, androidAreaLookup;
+let androidPlaceSent, androidPlacesSent, androidAreaLookup;
 function androidDefaultPlace() {
   return state.places.find((p) => p.id === state.defaultId)
     ?? state.places.find((p) => !p.geo && validCoordinates(p));
+}
+
+function androidPlacePayload(p) {
+  const key = validCoordinates(p) ? locationKey(p) : null;
+  const area = key && p.jmaFor === key ? p.jma : null;
+  return key ? {
+    name: p.name, lat: Number(p.lat.toFixed(4)), lon: Number(p.lon.toFixed(4)),
+    office: area?.office, class10: area?.class10, code: area?.code,
+  } : null;
 }
 
 function syncAndroidPlace() {
   if (!ANDROID?.setDefaultPlace) return;
   const p = androidDefaultPlace();
   const key = validCoordinates(p) ? locationKey(p) : null;
-  const area = key && p.jmaFor === key ? p.jma : null;
-  const payload = JSON.stringify(key ? {
-    name: p.name, lat: Number(p.lat.toFixed(4)), lon: Number(p.lon.toFixed(4)),
-    office: area?.office, class10: area?.class10, code: area?.code,
-  } : null);
+  const payload = JSON.stringify(androidPlacePayload(p));
   if (payload !== androidPlaceSent && ANDROID.setDefaultPlace(payload)) androidPlaceSent = payload;
+  if (ANDROID.setPlaces) {
+    const places = JSON.stringify(state.places.filter((p) => !p.geo && validCoordinates(p))
+      .map((p) => ({ id: p.id, ...androidPlacePayload(p) })));
+    if (places !== androidPlacesSent && ANDROID.setPlaces(places)) androidPlacesSent = places;
+  }
   if (key && p.jmaFor !== key && navigator.onLine !== false
       && !(androidAreaLookup?.p === p && androidAreaLookup.key === key)) {
     const lookup = { p, key };

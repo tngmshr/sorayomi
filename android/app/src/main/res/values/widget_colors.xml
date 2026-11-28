@@ -4,4 +4,11 @@
     <color name="widget_border">#3F51D8</color>
     <color name="widget_text">#191E43</color>
     <color name="widget_muted">#424F81</color>
+    <color name="widget_high">#A72D43</color>
+    <color name="widget_low">#155BA5</color>
+    <color name="widget_grid">#CACFE8</color>
+    <color name="widget_rain_dry">#DCE2F7</color>
+    <color name="widget_rain_light">#94BDEC</color>
+    <color name="widget_rain_medium">#457ED3</color>
+    <color name="widget_rain_heavy">#3436AD</color>
 </resources>

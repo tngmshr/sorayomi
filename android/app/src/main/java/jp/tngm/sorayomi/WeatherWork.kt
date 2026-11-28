@@ -28,6 +28,7 @@ internal object WeatherWork {
     private const val IMMEDIATE = "weather-immediate"
     private const val MORNING = "weather-morning"
     const val MORNING_ONLY = "morning-only"
+    const val WIDGET_ID = "widget-id"
     private val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
     fun configure(context: Context, refresh: Boolean = false) {
@@ -35,7 +36,7 @@ internal object WeatherWork {
         val manager = WorkManager.getInstance(context)
         val settings = state.settings
         val hasPlace = state.place != null
-        if (hasPlace && (settings.enabled || WeatherWidget.hasWidgets(context))) {
+        if ((hasPlace && (settings.enabled || WeatherWidget.hasWidgets(context))) || AdvancedWidgets.targets(context).isNotEmpty()) {
             manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
                 PeriodicWorkRequestBuilder<WeatherWorker>(30, TimeUnit.MINUTES)
                     .setInitialDelay(30, TimeUnit.MINUTES).setConstraints(online).build())
@@ -48,9 +49,11 @@ internal object WeatherWork {
         else manager.cancelUniqueWork(MORNING)
     }
 
-    fun enqueueRefresh(context: Context) {
-        WorkManager.getInstance(context).enqueueUniqueWork(IMMEDIATE, ExistingWorkPolicy.REPLACE,
-            OneTimeWorkRequestBuilder<WeatherWorker>().setConstraints(online).build())
+    fun enqueueRefresh(context: Context, widgetId: Int? = null) {
+        val request = OneTimeWorkRequestBuilder<WeatherWorker>().setConstraints(online)
+        if (widgetId != null) request.setInputData(workDataOf(WIDGET_ID to widgetId))
+        val name = if (widgetId == null) IMMEDIATE else "$IMMEDIATE:$widgetId"
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, request.build())
     }
 
     fun scheduleMorning(context: Context, state: WeatherState, afterRun: Boolean) {
@@ -121,16 +124,28 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
     override fun doWork(): Result {
         val context = applicationContext
         val morningOnly = inputData.getBoolean(WeatherWork.MORNING_ONLY, false)
-        val place = state.place ?: return Result.success()
+        val widgetId = inputData.getInt(WeatherWork.WIDGET_ID, -1)
+        val targets = if (morningOnly) emptyList() else AdvancedWidgets.targets(context)
+        if (widgetId != -1) {
+            val target = targets.firstOrNull { it.id == widgetId } ?: return Result.success()
+            refreshWidgets(targets.filter { it.place.key == target.place.key }, emptyMap())
+            return Result.success()
+        }
+        val place = state.place
         val settings = state.settings
         WeatherNotifications.createChannels(context)
         val widget = !morningOnly && WeatherWidget.hasWidgets(context)
         val rain = !morningOnly && settings.rain && rainAllowed()
         val morning = morningDate(settings) != null && WeatherNotifications.allowed(context, WeatherNotifications.MORNING)
-        if (widget || rain || morning) refreshForecast(place, widget, rain, morning)
-        val warnWidget = widget && state.showCat
+        val forecast = if (place != null && (widget || rain || morning)) downloadForecast(place) else null
+        if (place != null && forecast != null) refreshDefault(place, forecast, widget, rain, morning)
+        val warnWidget = state.showCat && (widget || targets.any {
+            it.kind != WidgetKind.TEMPERATURE && it.place.warningArea == place?.warningArea
+        })
         val warnNotification = !morningOnly && settings.warnings && WeatherNotifications.allowed(context, WeatherNotifications.WARNINGS)
-        if (warnWidget || warnNotification) refreshWarnings(place, warnWidget, warnNotification)
+        if (place != null && (warnWidget || warnNotification)) refreshWarnings(place, warnWidget, warnNotification)
+        val alreadyFetched = if (place != null && forecast != null) mapOf(place.key to forecast) else emptyMap()
+        refreshWidgets(targets, alreadyFetched)
         if (morningOnly) synchronized(WeatherState.lock) {
             if (!isStopped && state.place != null && state.settings.morning) {
                 WeatherWork.scheduleMorning(context, state, afterRun = true)
@@ -139,9 +154,40 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         return Result.success()
     }
 
-    private fun refreshForecast(place: WeatherPlace, widget: Boolean, rain: Boolean, morning: Boolean) {
+    private data class ForecastDownload(val requested: Long, val forecast: NativeForecast?)
+
+    private fun downloadForecast(place: WeatherPlace): ForecastDownload {
         val requested = System.currentTimeMillis()
-        val forecast = runCatching { WeatherData.forecast(place) }.getOrNull()
+        return ForecastDownload(requested, runCatching { WeatherData.forecast(place) }.getOrNull())
+    }
+
+    private fun refreshWidgets(targets: List<WidgetTarget>, fetched: Map<String, ForecastDownload>) {
+        val context = applicationContext
+        val places = WidgetPlaces(context)
+        for ((key, widgets) in targets.groupBy { it.place.key }) {
+            if (isStopped) return
+            val place = widgets.first().place
+            val (requested, forecast) = fetched[key] ?: downloadForecast(place)
+            synchronized(WeatherState.lock) {
+                if (isStopped) return
+                if (forecast != null && widgets.any { places.place(it.id)?.key == key }) {
+                    AdvancedWidgets.saveForecast(state, place, requested, forecast)
+                }
+                for (widget in widgets) if (places.place(widget.id)?.key == key) {
+                    AdvancedWidgets.render(context, widget.id, failed = forecast == null)
+                }
+            }
+            val radar = widgets.filter { it.kind == WidgetKind.RAIN && places.place(it.id)?.key == key }
+            if (radar.isNotEmpty() && !isStopped && WidgetRadar.refresh(context, place)) synchronized(WeatherState.lock) {
+                for (widget in radar) if (places.place(widget.id)?.key == key) {
+                    AdvancedWidgets.render(context, widget.id, failed = forecast == null)
+                }
+            }
+        }
+    }
+
+    private fun refreshDefault(place: WeatherPlace, download: ForecastDownload, widget: Boolean, rain: Boolean, morning: Boolean) {
+        val (requested, forecast) = download
         val now = Instant.now()
         synchronized(WeatherState.lock) {
             val current = state.place
