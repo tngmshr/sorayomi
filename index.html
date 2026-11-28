@@ -22,26 +22,40 @@
     <button id="refreshBtn" class="icon-btn" title="最新にする" aria-label="最新にする">⟳</button>
   </div>
 </header>
+<nav id="placeChips" class="place-chips" aria-label="登録地点の切り替え" hidden></nav>
 
 <main id="main">
   <div id="warnings" class="warnings" hidden></div>
   <div id="message" class="message" hidden></div>
 
   <section id="view-now" class="view active" aria-label="今日">
-    <div class="now-card">
-      <div class="now-main">
-        <div id="nowIcon" class="now-icon">—</div>
-        <div>
-          <div id="nowTemp" class="now-temp">--°</div>
-          <div id="nowLabel" class="now-label"></div>
+    <div id="todayWeather" hidden>
+      <div class="now-card">
+        <div class="now-main">
+          <div id="nowIcon" class="now-icon">—</div>
+          <div>
+            <div id="nowTemp" class="now-temp">--°</div>
+            <div id="nowLabel" class="now-label"></div>
+          </div>
         </div>
+        <div id="nowHiLo" class="now-hilo"></div>
+        <div id="yesterdayCompare" class="now-compare"></div>
+        <div id="rainSoon" class="rain-soon"></div>
       </div>
-      <div id="nowHiLo" class="now-hilo"></div>
-      <div id="rainSoon" class="rain-soon"></div>
+      <div id="nowGrid" class="grid"></div>
+      <section id="hourChart" hidden aria-labelledby="hourChartTitle">
+        <h2 id="hourChartTitle" class="sec-title">この先24時間</h2>
+        <div class="chart-card">
+          <div class="chart-key"><span class="temp-key">気温（℃）</span><span class="rain-key">降水量（mm）</span></div>
+          <div id="hourChartScroll" class="chart-scroll" tabindex="0" aria-label="24時間グラフ。横にスクロールできます"></div>
+        </div>
+      </section>
     </div>
-    <div id="nowGrid" class="grid"></div>
-    <h2 class="sec-title">この先12時間</h2>
-    <div id="nowStrip" class="strip"></div>
+    <section id="jmaForecast" hidden aria-label="気象庁の天気予報"></section>
+    <section id="lifeGuide" hidden aria-labelledby="lifeGuideTitle">
+      <h2 id="lifeGuideTitle" class="sec-title">生活の目安</h2>
+      <div id="lifeCards" class="life-grid"></div>
+    </section>
   </section>
 
   <section id="view-hourly" class="view" aria-label="1時間ごと">
@@ -55,10 +69,18 @@
   <section id="view-radar" class="view" aria-label="雨雲レーダー">
     <div id="map" class="map"></div>
     <div class="radar-ctl">
-      <button id="radarPlay" class="play-btn" aria-label="再生">▶</button>
-      <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="時刻">
+      <button id="radarPlay" class="play-btn" aria-label="再生" disabled>▶</button>
+      <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="時刻" disabled>
       <span id="radarTime" class="radar-time">--:--</span>
     </div>
+    <div class="thunder-controls">
+      <label><input id="radarThunder" type="checkbox" autocomplete="off"> 雷を重ねる</label>
+      <span id="thunderTime" class="note" role="status"></span>
+    </div>
+    <div id="thunderLegend" class="legend" aria-label="雷の活動度" hidden>
+      <span>雷の活動度</span><span><i style="background:#faf500"></i>1</span><span><i style="background:#ff9900"></i>2</span><span><i style="background:#ff2800"></i>3</span><span><i style="background:#b40068"></i>4</span>
+    </div>
+    <p id="radarStatus" class="note" role="status" hidden></p>
     <div class="legend" aria-label="凡例（mm/時）">
       <span><i style="background:#f2f2ff"></i>1未満</span><span><i style="background:#a0d2ff"></i>1</span><span><i style="background:#218cff"></i>5</span><span><i style="background:#0041ff"></i>10</span><span><i style="background:#faf500"></i>20</span><span><i style="background:#ff9900"></i>30</span><span><i style="background:#ff2800"></i>50</span><span><i style="background:#b40068"></i>80〜</span><span class="unit">mm/時</span>
     </div>
@@ -66,9 +88,9 @@
   </section>
 
   <footer class="credits">
-    <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 警報・雨雲: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図・地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
+    <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 予報・警報・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図・地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
     <p>登録不要・広告なし。地点は この端末の中だけに保存されます。防災の判断は必ず気象庁・自治体の発表で確認してください。</p>
-    <p><button id="shareBtn" class="link-btn">このアプリを人に教える</button></p>
+    <p><button id="shareBtn" class="link-btn">このアプリを人に教える</button> <span id="appVersion" class="version"></span></p>
   </footer>
 </main>
 

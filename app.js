@@ -1,9 +1,10 @@
 /* そらよみ — 無料の天気予報 PWA
-   予報: Open-Meteo / 警報・雨雲: 気象庁 / 地名: 国土地理院 */
+   予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.0.0';
-const STALE_MS = 15 * 60 * 1000;
+const VERSION = '1.1.0';
+const STALE_MS = 10 * 60 * 1000;
+const RADAR_REFRESH_MS = 5 * 60 * 1000;
 const $ = (id) => document.getElementById(id);
 
 /* ---------- 保存（端末内のみ） ---------- */
@@ -72,10 +73,10 @@ async function getJSON(url, timeoutMs = 15000) {
 
 async function fetchForecast(p) {
   const q = new URLSearchParams({
-    latitude: p.lat.toFixed(4), longitude: p.lon.toFixed(4), timezone: 'auto', forecast_days: '8', wind_speed_unit: 'ms',
+    latitude: p.lat.toFixed(4), longitude: p.lon.toFixed(4), timezone: 'auto', forecast_days: '8', past_days: '1', wind_speed_unit: 'ms',
     current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation,is_day',
-    hourly: 'temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,is_day',
-    daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,uv_index_max,wind_speed_10m_max',
+    hourly: 'temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,is_day,relative_humidity_2m',
+    daily: 'weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,sunshine_duration,uv_index_max,wind_speed_10m_max',
   });
   return getJSON('https://api.open-meteo.com/v1/forecast?' + q);
 }
@@ -89,33 +90,54 @@ function loadAreaJson() {
   }
   return areaJsonPromise;
 }
+function jmaForecastArea(area, code) {
+  let parent = area.class20s[code]?.parent, class10 = null;
+  for (let i = 0; i < 4 && parent; i++) {
+    if (area.offices[parent]) return { office: parent, class10 };
+    if (area.class10s[parent]) class10 = parent;
+    parent = (area.class15s[parent] || area.class10s[parent])?.parent;
+  }
+  return null;
+}
+
 async function resolveJma(p) {
-  if (p.jma !== undefined && p.jma !== null && p.jmaFor === `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`) return p.jma;
+  const locationKey = `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`;
+  // false（対象外）は v1.1.0 で政令市の照合を直したため保存値を使わず引き直す
+  if (p.jma && p.jmaFor === locationKey) {
+    if (p.jma && p.jma.class10 === undefined) {
+      // v1.0.0 で保存した市町村コードから一次細分区域を補う
+      const area = await loadAreaJson().catch(() => null);
+      if (area && locationKey === p.jmaFor) {
+        p.jma.class10 = jmaForecastArea(area, p.jma.code)?.class10 ?? null;
+        savePlaces();
+      }
+    }
+    return p.jma;
+  }
   const rev = await getJSON(`https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${p.lat}&lon=${p.lon}`);
   const muni = rev && rev.results && rev.results.muniCd;
   let jma = false; // false = 国内の市町村が見つからない（海外・海上など）
   if (muni) {
     const area = await loadAreaJson();
     const c20 = area.class20s;
-    let code = String(muni).padStart(5, '0') + '00';
-    if (!c20[code]) code = Object.keys(c20).find((k) => k.startsWith(String(muni).padStart(5, '0'))) || null;
-    if (code) {
-      let parent = c20[code].parent, office = null;
-      for (let i = 0; i < 4 && parent; i++) {
-        if (area.offices[parent]) { office = parent; break; }
-        parent = (area.class15s[parent] || area.class10s[parent] || {}).parent;
-      }
-      if (office) jma = { code, office, name: c20[code].name, town: rev.results.lv01Nm || '' };
-    }
+    const m5 = String(muni).padStart(5, '0');
+    // 政令市の区（例: 札幌市中央区 01101）は気象庁では市全体（0110000）で扱われるため、市のコードも試す
+    const n = Number(m5);
+    const cands = [m5, String(n - (n % 10)).padStart(5, '0'), String(n - (n % 100)).padStart(5, '0')];
+    let code = cands.map((c) => c + '00').find((c) => c20[c])
+      || cands.map((c) => Object.keys(c20).find((k) => k.startsWith(c))).find(Boolean) || null;
+    const district = code && jmaForecastArea(area, code);
+    if (district) jma = { code, ...district, name: c20[code].name, town: rev.results.lv01Nm || '' };
   }
-  p.jma = jma;
-  p.jmaFor = `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`;
-  savePlaces();
+  if (locationKey === `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`) {
+    p.jma = jma;
+    p.jmaFor = locationKey;
+    savePlaces();
+  }
   return jma;
 }
 
-async function fetchWarnings(p) {
-  const jma = await resolveJma(p);
+async function fetchWarnings(jma) {
   if (!jma) return { outside: true };
   const data = await getJSON(`https://www.jma.go.jp/bosai/warning/data/r8/${jma.office}.json`);
   const reports = Array.isArray(data) ? data : [data];
@@ -135,6 +157,39 @@ async function fetchWarnings(p) {
   }
   const list = [...found.values()].sort((a, b) => b.level - a.level || a.code.localeCompare(b.code));
   return { list, area: jma, reportDatetime: latest };
+}
+
+async function fetchJmaForecast(jma) {
+  if (!jma) return null;
+  const base = 'https://www.jma.go.jp/bosai/forecast/data';
+  const [forecast, overview] = await Promise.all([
+    getJSON(`${base}/forecast/${jma.office}.json`),
+    getJSON(`${base}/overview_forecast/${jma.office}.json`),
+  ]);
+  return formatJmaForecast(forecast, overview, jma);
+}
+
+function formatJmaForecast(forecast, overview, jma, now = Date.now()) {
+  const report = forecast[0];
+  const weather = report?.timeSeries?.find((s) => s.areas.some((a) => a.weathers));
+  const rain = report?.timeSeries?.find((s) => s.areas.some((a) => a.pops));
+  const area = weather?.areas.find((a) => a.area.code === jma.class10) ?? weather?.areas[0];
+  if (!area) return null;
+  const pops = rain?.areas.find((a) => a.area.code === area.area.code)?.pops ?? [];
+  // 気象庁の予報時刻は日本標準時。閲覧端末のタイムゾーンに依存させない
+  const jstDate = (offset) => new Date(now + (9 + offset * 24) * 3600000).toISOString().slice(0, 10);
+  const days = ['今日', '明日'].map((label, offset) => {
+    const date = jstDate(offset);
+    const index = weather.timeDefines.findIndex((t) => t.slice(0, 10) === date);
+    const slots = (rain?.timeDefines ?? []).flatMap((t, i) => {
+      if (t.slice(0, 10) !== date || !/^\d+$/.test(pops[i] ?? '')) return [];
+      const start = Number(t.slice(11, 13));
+      return [{ label: `${pad(start)}–${pad(start + 6)}時`, value: Number(pops[i]) }];
+    });
+    return { label, text: area.weathers[index]?.replace(/\s+/g, ' ').trim(), slots };
+  });
+  if (!days.some((d) => d.text || d.slots.length)) return null;
+  return { days, name: area.area.name, office: jma.office, issuedAt: report.reportDatetime, overview: overview.text?.trim() };
 }
 
 /* ---------- 表示 ---------- */
@@ -160,23 +215,69 @@ function currentPlace() {
 
 function hourIndexNow(f) {
   const nowKey = f.current.time.slice(0, 13); // YYYY-MM-DDTHH
-  const i = f.hourly.time.findIndex((t) => t.slice(0, 13) === nowKey);
-  return i < 0 ? 0 : i;
+  return f.hourly.time.findIndex((t) => t.slice(0, 13) >= nowKey);
+}
+
+function todayIndex(f) {
+  return f.daily.time.indexOf(f.current.time.slice(0, 10));
+}
+
+function compareYesterday(daily, today) {
+  const date = new Date(daily.time[today] + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() - 1);
+  const yesterday = daily.time.indexOf(date.toISOString().slice(0, 10));
+  if (yesterday < 0) return '';
+  const compare = (values) => {
+    if (!Number.isFinite(values[today]) || !Number.isFinite(values[yesterday])) return '';
+    const delta = values[today] - values[yesterday];
+    return Math.abs(delta) < 1 - 1e-9 ? '同じくらい' : `${Math.round(Math.abs(delta))}℃ ${delta > 0 ? '高い' : '低い'}`;
+  };
+  return [['最高', daily.temperature_2m_max], ['最低', daily.temperature_2m_min]]
+    .map(([label, values]) => [label, compare(values)])
+    .filter(([, value]) => value)
+    .map(([label, value]) => `${label} ${value}`).join(' ／ ');
 }
 
 function renderForecast() {
   const f = state.forecast;
-  if (!f) return;
+  $('todayWeather').hidden = !f;
+  if (!f) {
+    $('lifeGuide').hidden = true;
+    return;
+  }
   const c = f.current, h = f.hourly, d = f.daily;
+  const today = todayIndex(f);
   const night = c.is_day === 0;
   const w = wx(c.weather_code, night);
   $('nowIcon').textContent = w.icon;
   $('nowTemp').textContent = r0(c.temperature_2m) + '°';
   $('nowLabel').textContent = `${w.label}・体感 ${r0(c.apparent_temperature)}°`;
   document.querySelector('.now-card').classList.toggle('night', night);
-  $('nowHiLo').innerHTML = `今日 <span class="hi">最高 ${r0(d.temperature_2m_max[0])}°</span> / 最低 ${r0(d.temperature_2m_min[0])}° ・ 降水確率 ${r0(d.precipitation_probability_max[0])}%`;
+  $('nowHiLo').innerHTML = `今日 <span class="hi">最高 ${r0(d.temperature_2m_max[today])}°</span> / 最低 ${r0(d.temperature_2m_min[today])}° ・ 降水確率 ${r0(d.precipitation_probability_max[today])}%`;
+  const comparison = today >= 0 ? compareYesterday(d, today) : '';
+  $('yesterdayCompare').textContent = comparison ? `昨日比  ${comparison}` : '';
 
   const i0 = hourIndexNow(f);
+  $('rainSoon').textContent = i0 >= 0 ? rainOutlook(f, i0) : '';
+  const sr = d.sunrise[today]?.slice(11, 16) ?? '-';
+  const ss = d.sunset[today]?.slice(11, 16) ?? '-';
+  const cells = [
+    ['湿度', `${r0(c.relative_humidity_2m)}<small>%</small>`],
+    ['風', `${r1(c.wind_speed_10m)}<small>m/s</small>`],
+    ['風向き', windDir(c.wind_direction_10m)],
+    ['今日の雨量', `${r1(d.precipitation_sum[today])}<small>mm</small>`],
+    ['UV指数', r0(d.uv_index_max[today])],
+    ['日の出・入り', `<small>${sr}<br>${ss}</small>`],
+  ];
+  $('nowGrid').innerHTML = cells.map(([k, v]) => `<div class="cell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  renderHourChart(h, i0);
+  renderLifeGuide(f, today, i0);
+  renderHourly(h, i0);
+  renderWeek(d, h, today);
+}
+
+function rainOutlook(f, i0) {
+  const c = f.current, h = f.hourly;
   // 雨の見通し（6時間以内に 降水確率50%以上 または 0.5mm 以上）
   let msg = '';
   const nowRain = (c.precipitation || 0) >= 0.1 || [51, 53, 55, 61, 63, 65, 80, 81, 82, 95].includes(c.weather_code);
@@ -200,32 +301,114 @@ function renderForecast() {
       ? `☁ この先6時間：降水確率は最大 ${maxP}% ですが、雨量はほぼ無い見込みです`
       : `☀ この先6時間は雨の心配は小さめです（最大 ${maxP}%）`;
   }
-  $('rainSoon').textContent = msg;
+  return msg;
+}
 
-  const sr = d.sunrise[0] ? d.sunrise[0].slice(11, 16) : '-';
-  const ss = d.sunset[0] ? d.sunset[0].slice(11, 16) : '-';
-  const cells = [
-    ['湿度', `${r0(c.relative_humidity_2m)}<small>%</small>`],
-    ['風', `${r1(c.wind_speed_10m)}<small>m/s</small>`],
-    ['風向き', windDir(c.wind_direction_10m)],
-    ['今日の雨量', `${r1(d.precipitation_sum[0])}<small>mm</small>`],
-    ['UV指数', r0(d.uv_index_max[0])],
-    ['日の出・入り', `<small>${sr}<br>${ss}</small>`],
-  ];
-  $('nowGrid').innerHTML = cells.map(([k, v]) => `<div class="cell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
-
-  // この先12時間
-  let strip = '';
-  for (let i = i0; i < Math.min(i0 + 13, h.time.length); i++) {
+function renderHourChart(h, start) {
+  $('hourChart').hidden = start < 0;
+  if (start < 0) return;
+  const end = Math.min(start + 24, h.time.length);
+  const step = 57;
+  const width = (end - start) * step;
+  const temps = h.temperature_2m.slice(start, end).filter(Number.isFinite);
+  const min = Math.min(...temps), range = Math.max(4, Math.max(...temps) - min);
+  const maxRain = Math.max(1, ...h.precipitation.slice(start, end).filter(Number.isFinite));
+  const baseline = 192;
+  let series = '', line = '', previous = false;
+  for (let i = start; i < end; i++) {
+    const x = (i - start + 0.5) * step;
     const t = parseLocal(h.time[i]);
-    const ww = wx(h.weather_code[i], h.is_day[i] === 0);
-    strip += `<div class="h"><div class="t">${i === i0 ? '今' : t.hh + '時'}</div><div class="i">${ww.icon}</div><div class="tp">${r0(h.temperature_2m[i])}°</div><div class="p">${r0(h.precipitation_probability[i])}%</div></div>`;
+    const w = wx(h.weather_code[i], h.is_day[i] === 0);
+    const temp = h.temperature_2m[i], rain = h.precipitation[i];
+    const y = Number.isFinite(temp) ? Math.round(125 - (temp - min) / range * 49) : null;
+    const bar = rain > 0 ? Math.max(2, Math.round(rain / maxRain * 35)) : 0;
+    const label = i === start ? '今' : t.hh === 0 ? `${t.m}/${t.d}` : `${t.hh}時`;
+    series += `<g>
+      <title>${t.m}/${t.d} ${t.hh}時 ${w.label}、気温 ${r0(temp)}℃、降水量 ${r1(rain)}mm</title>
+      ${i !== start && t.hh === 0 ? `<line x1="${x - step / 2}" x2="${x - step / 2}" y1="2" y2="${baseline}" class="chart-midnight"/>` : ''}
+      <text x="${x}" y="21" class="chart-time">${label}</text>
+      <text x="${x}" y="48" class="chart-icon">${w.icon}</text>
+      ${y === null ? '' : `<circle cx="${x}" cy="${y}" r="3.5" class="chart-dot"/><text x="${x}" y="${y - 10}" class="chart-temp">${r0(temp)}°</text>`}
+      ${bar ? `<rect x="${x - 11}" y="${baseline - bar}" width="22" height="${bar}" rx="2" class="chart-rain"/>
+        <text x="${x}" y="${baseline - bar - 4}" class="chart-rain-label">${r1(rain)}</text>` : ''}
+    </g>`;
+    if (y !== null) line += `${previous ? 'L' : 'M'}${x},${y} `;
+    previous = y !== null;
   }
-  $('nowStrip').innerHTML = strip;
+  $('hourChartScroll').innerHTML = `<svg width="${width}" height="202" role="img" aria-label="現在の時間帯から24時間の気温と降水量">
+    <line x1="0" x2="${width}" y1="${baseline}" y2="${baseline}" class="chart-baseline"/>
+    <path d="${line}" class="chart-line"/>${series}
+  </svg>`;
+}
 
-  // 1時間ごと（48時間）
+function lifeGuides(f, today, start) {
+  const h = f.hourly, d = f.daily;
+  const dayIndices = h.time.flatMap((t, i) => t.startsWith(d.time[today]) ? [i] : []);
+  const remaining = start < 0 ? [] : dayIndices.filter((i) => i >= start);
+  const daylight = dayIndices.filter((i) => h.is_day[i] === 1);
+  const maxFor = (indices, values) => Math.max(-Infinity, ...indices.map((i) => values[i]).filter(Number.isFinite));
+
+  const pop = maxFor(remaining, h.precipitation_probability);
+  const rain = maxFor(remaining, h.precipitation);
+  let umbrella = '予報なし';
+  if (Number.isFinite(pop) || Number.isFinite(rain)) {
+    umbrella = pop >= 70 || rain >= 1 ? '必要' : pop >= 40 || rain >= 0.1 ? '折りたたみ' : '不要';
+  }
+  const umbrellaDetail = Number.isFinite(pop) ? `このあと最大 ${r0(pop)}%` : '今日の残り時間';
+
+  const hi = d.apparent_temperature_max?.[today], lo = d.apparent_temperature_min?.[today];
+  // 朝晩の寒さも取り込むため、最低体感温度にやや重みを置く
+  const feel = hi * 0.4 + lo * 0.6;
+  const clothes = !Number.isFinite(hi) || !Number.isFinite(lo) ? '予報なし'
+    : feel >= 24 ? '半袖' : feel >= 19 ? '薄手の長袖' : feel >= 14 ? '軽い上着' : feel >= 8 ? '厚手の上着' : 'コート';
+  const clothesDetail = Number.isFinite(feel) ? `体感 ${r0(lo)}〜${r0(hi)}℃` : '今日の体感温度';
+
+  const humidity = daylight.map((i) => h.relative_humidity_2m?.[i]).filter(Number.isFinite);
+  const meanHumidity = humidity.length ? humidity.reduce((sum, value) => sum + value, 0) / humidity.length : NaN;
+  const sunshine = d.sunshine_duration?.[today];
+  const dayPop = maxFor(daylight, h.precipitation_probability), dayRain = maxFor(daylight, h.precipitation);
+  const laundry = dayPop >= 60 || dayRain >= 0.3 ? '部屋干し向き'
+    : !Number.isFinite(meanHumidity) || !Number.isFinite(sunshine) ? '予報なし'
+    : meanHumidity <= 70 && sunshine >= 4 * 3600 ? '乾きやすい' : '乾きにくい';
+  const laundryDetail = Number.isFinite(sunshine) ? `日照 約${r1(sunshine / 3600)}時間` : '日中の降水・湿度・日照';
+
+  // 気温と同じ時刻の湿度から水蒸気圧を求め、簡易式で一日の最大を推定
+  const wbgt = Math.max(-Infinity, ...dayIndices.map((i) => {
+    const temp = h.temperature_2m[i], rh = h.relative_humidity_2m?.[i];
+    if (!Number.isFinite(temp) || !Number.isFinite(rh)) return -Infinity;
+    const pressure = (rh / 100) * 6.105 * Math.exp(17.27 * temp / (237.7 + temp));
+    return 0.567 * temp + 0.393 * pressure + 3.94;
+  }));
+  const heat = !Number.isFinite(wbgt) ? '予報なし' : wbgt < 21 ? 'ほぼ安全'
+    : wbgt < 25 ? '注意' : wbgt < 28 ? '警戒' : wbgt < 31 ? '厳重警戒' : '危険';
+  const heatDetail = Number.isFinite(wbgt) ? `簡易WBGT ${r1(wbgt)}` : '簡易WBGT';
+
+  const uv = d.uv_index_max[today];
+  const uvBand = Math.round(uv);
+  const uvLevel = !Number.isFinite(uv) ? '予報なし' : uvBand < 3 ? '弱い'
+    : uvBand < 6 ? '中程度' : uvBand < 8 ? '強い' : uvBand < 11 ? '非常に強い' : '極端に強い';
+  return [
+    ['☂️', '傘', umbrella, umbrellaDetail],
+    ['👕', '服装', clothes, clothesDetail],
+    ['🧺', '洗濯', laundry, laundryDetail],
+    ['🌡️', '熱中症', heat, heatDetail],
+    ['☀️', '紫外線', uvLevel, Number.isFinite(uv) ? `UV指数 ${r1(uv)}` : '今日の最大UV指数'],
+  ];
+}
+
+function renderLifeGuide(f, today, start) {
+  $('lifeGuide').hidden = today < 0;
+  if (today < 0) return;
+  $('lifeCards').innerHTML = lifeGuides(f, today, start).map(([icon, label, value, detail]) => `
+    <article class="life-card">
+      <h3><span aria-hidden="true">${icon}</span> ${label}</h3>
+      <strong>${value}</strong><p>${detail}</p><small>アプリの目安</small>
+    </article>`).join('');
+}
+
+function renderHourly(h, i0) {
   let html = '', lastDay = '';
-  for (let i = i0; i < Math.min(i0 + 48, h.time.length); i++) {
+  for (let i = i0; i >= 0 && i < Math.min(i0 + 48, h.time.length); i++) {
     const t = parseLocal(h.time[i]);
     const dayKey = `${t.m}/${t.d}`;
     if (dayKey !== lastDay) {
@@ -239,24 +422,83 @@ function renderForecast() {
     html += `<div class="hrow${prob >= 50 || mm >= 0.5 ? ' rainy' : ''}"><span class="t">${t.hh}時</span><span class="i">${ww.icon}</span><span class="w">${ww.label}</span><span class="tp">${r0(h.temperature_2m[i])}°</span><span class="p">${prob}%${mm >= 0.1 ? `<br><small>${r1(mm)}mm</small>` : ''}</span><span class="wd">${r1(h.wind_speed_10m[i])}m</span></div>`;
   }
   $('hourlyList').innerHTML = html + (lastDay ? '</div>' : '');
+}
 
-  // 7日間
-  const days = Math.min(7, d.time.length);
-  const tmin = Math.min(...d.temperature_2m_min.slice(0, days));
-  const tmax = Math.max(...d.temperature_2m_max.slice(0, days));
+function renderWeek(d, h, today) {
+  const list = $('weekList');
+  const expanded = new Set([...list.querySelectorAll('[aria-expanded="true"]')].map((b) => b.dataset.date));
+  const end = Math.min(today + 7, d.time.length);
+  const tmin = Math.min(...d.temperature_2m_min.slice(today, end).filter(Number.isFinite));
+  const tmax = Math.max(...d.temperature_2m_max.slice(today, end).filter(Number.isFinite));
   const span = Math.max(1, tmax - tmin);
   let wk = '';
-  for (let i = 0; i < days; i++) {
+  for (let i = today; i >= 0 && i < end; i++) {
     const t = parseLocal(d.time[i]);
     const ww = wx(d.weather_code[i], false);
     const cls = t.dow === 0 ? 'sun' : t.dow === 6 ? 'sat' : '';
-    const label = i === 0 ? '今日' : i === 1 ? '明日' : `${DOW[t.dow]}曜`;
+    const label = i === today ? '今日' : i === today + 1 ? '明日' : `${DOW[t.dow]}曜`;
     const left = ((d.temperature_2m_min[i] - tmin) / span) * 100;
     const width = ((d.temperature_2m_max[i] - d.temperature_2m_min[i]) / span) * 100;
     const mm = d.precipitation_sum[i] ?? 0;
-    wk += `<div class="wrow"><div class="d ${cls}">${label}<small>${t.m}/${t.d}</small></div><div class="i">${ww.icon}</div><div class="w">${ww.label}<small>☂ ${r0(d.precipitation_probability_max[i])}%${mm >= 0.1 ? ` ・ ${r1(mm)}mm` : ''}</small></div><div class="tmp"><span class="hi">${r0(d.temperature_2m_max[i])}°</span><span class="lo">${r0(d.temperature_2m_min[i])}°</span></div><div class="bar"><i style="left:${left.toFixed(1)}%;width:${Math.max(4, width).toFixed(1)}%"></i></div></div>`;
+    const date = d.time[i], id = 'week-' + date, open = expanded.has(date);
+    wk += `<article class="week-card">
+      <button type="button" class="wrow" data-date="${date}" aria-expanded="${open}" aria-controls="${id}">
+        <span class="d ${cls}">${label}<small>${t.m}/${t.d}</small></span>
+        <span class="i" aria-hidden="true">${ww.icon}</span>
+        <span class="w">${ww.label}<small>☂ ${r0(d.precipitation_probability_max[i])}%${mm >= 0.1 ? ` ・ ${r1(mm)}mm` : ''}</small></span>
+        <span class="tmp"><span class="hi">${r0(d.temperature_2m_max[i])}°</span><span class="lo">${r0(d.temperature_2m_min[i])}°</span></span>
+        <span class="week-chevron" aria-hidden="true"></span>
+        <span class="bar" aria-hidden="true">${Number.isFinite(left) && Number.isFinite(width) ? `<i style="left:${left.toFixed(1)}%;width:${Math.min(100 - left, Math.max(2, width)).toFixed(1)}%"></i>` : ''}</span>
+      </button>
+      <div id="${id}" class="week-detail"${open ? '' : ' hidden'}>${weekDetail(d, h, i)}</div>
+    </article>`;
   }
-  $('weekList').innerHTML = wk;
+  list.innerHTML = wk;
+}
+
+function weekDetail(d, h, day) {
+  const date = d.time[day];
+  const slots = h.time.map((time, i) => {
+    if (time.slice(0, 10) !== date) return '';
+    const { hh } = parseLocal(time);
+    if (hh % 3) return '';
+    const weather = wx(h.weather_code[i], h.is_day[i] === 0);
+    return `<li><time datetime="${time}">${pad(hh)}時</time><span class="week-slot-icon" role="img" aria-label="${weather.label}" title="${weather.label}">${weather.icon}</span>
+      <strong>${r0(h.temperature_2m[i])}°</strong><span class="week-pop" aria-label="降水確率 ${r0(h.precipitation_probability[i])}%">${r0(h.precipitation_probability[i])}%</span></li>`;
+  }).join('');
+  const stats = [
+    ['日の出', d.sunrise[day]?.slice(11, 16) ?? '—'],
+    ['日の入り', d.sunset[day]?.slice(11, 16) ?? '—'],
+    ['最大風速', `${r1(d.wind_speed_10m_max[day])} m/s`],
+    ['UV指数', r1(d.uv_index_max[day])],
+  ];
+  return `<ul class="week-slots" aria-label="3時間ごとの天気・気温・降水確率">${slots}</ul>
+    <dl class="week-stats">${stats.map(([key, value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+}
+
+function renderJmaForecast(data) {
+  const box = $('jmaForecast');
+  box.hidden = !data;
+  if (!data) { box.innerHTML = ''; return; }
+  const days = data.days.map(({ label, text, slots }) => `<div class="jma-day">
+    <h3>${label}</h3>
+    <p>${text ? esc(text) : '天気の発表なし'}</p>
+    ${slots.length ? `<ul class="jma-pops" aria-label="${label}の降水確率">${slots.map((slot) => `<li><span>${slot.label}</span><strong>${slot.value}%</strong></li>`).join('')}</ul>` : ''}
+  </div>`).join('');
+  const overview = data.overview ?? '';
+  const sentences = overview.match(/[^。！？]+[。！？]?/g) ?? [];
+  const preview = sentences.slice(0, 3).join('').trim();
+  const open = $('jmaOverviewMore')?.open;
+  const issued = parseLocal(data.issuedAt);
+  const href = `https://www.jma.go.jp/bosai/forecast/#area_type=offices&area_code=${encodeURIComponent(data.office)}`;
+  box.innerHTML = `<h2 class="sec-title">気象庁の天気予報</h2>
+    <div class="jma-card">
+      <div class="jma-heading"><strong>${esc(data.name)}</strong><span>${issued.m}/${issued.d} ${pad(issued.hh)}:${pad(issued.mi)} 発表</span></div>
+      ${days}
+      ${overview ? `<div class="jma-overview"><h3>天気概況</h3><p class="jma-preview">${esc(preview || overview)}</p>
+        ${sentences.length > 3 ? `<details id="jmaOverviewMore"${open ? ' open' : ''}><summary><span class="more-text">続きを読む</span><span class="less-text">閉じる</span></summary><p>${esc(overview)}</p></details>` : ''}</div>` : ''}
+      <a class="jma-source" href="${href}" target="_blank" rel="noopener">気象庁で見る</a>
+    </div>`;
 }
 
 function renderWarnings() {
@@ -285,6 +527,28 @@ function renderHeader() {
     const t = new Date(state.fetchedAt);
     $('updated').textContent = `${pad(t.getHours())}:${pad(t.getMinutes())} 更新`;
   } else $('updated').textContent = '';
+  renderPlaceChips(p);
+}
+
+function renderPlaceChips(place) {
+  const box = $('placeChips');
+  box.hidden = state.places.length < 2;
+  if (box.hidden) return;
+  const names = JSON.stringify(state.places.map((p) => [p.id, p.name]));
+  if (box.dataset.places !== names) {
+    box.dataset.places = names;
+    box.innerHTML = state.places.map((p) => `<button type="button" class="place-chip" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('');
+  }
+  for (const button of box.children) {
+    const selected = button.dataset.id === place?.id;
+    const wasSelected = button.getAttribute('aria-pressed') === 'true';
+    button.setAttribute('aria-pressed', String(selected));
+    if (selected && !wasSelected) {
+      const chip = button.getBoundingClientRect(), row = box.getBoundingClientRect();
+      if (chip.left < row.left) box.scrollLeft -= row.left - chip.left + 8;
+      else if (chip.right > row.right) box.scrollLeft += chip.right - row.right + 8;
+    }
+  }
 }
 
 function showMessage(html) {
@@ -294,8 +558,8 @@ function showMessage(html) {
 }
 
 /* ---------- 読み込み ---------- */
-let loading = false;
-async function refresh(force = false) {
+let activeRefresh = null;
+async function refresh(force = false, locate = true) {
   const p = currentPlace();
   renderHeader();
   if (!p) {
@@ -303,26 +567,47 @@ async function refresh(force = false) {
     $('firstPick').onclick = openPlaces;
     return;
   }
-  if (loading) return;
-  if (!force && state.forecast && Date.now() - state.fetchedAt < STALE_MS && state.forecastFor === p.id) return;
-  loading = true;
+  if (activeRefresh?.place === p) return;
+  if (!force && state.forecast && Date.now() - state.fetchedAt < STALE_MS) return;
+  const request = { place: p };
+  activeRefresh = request;
+  const isCurrent = () => activeRefresh === request && currentPlace() === p;
+  if (!state.forecast) showMessage('予報を読み込んでいます…');
   $('refreshBtn').classList.add('spin');
   try {
-    if (p.geo) await updateGeo(p).catch(() => {});
-    const [fc, wr] = await Promise.allSettled([fetchForecast(p), fetchWarnings(p)]);
-    if (fc.status === 'fulfilled') {
-      state.forecast = fc.value; state.forecastFor = p.id; state.fetchedAt = Date.now();
-      store.set('cache', { id: p.id, at: state.fetchedAt, forecast: fc.value });
-      showMessage('');
-    } else {
-      showMessage(`予報を取得できませんでした（${esc(fc.reason && fc.reason.message || '通信エラー')}）。${state.forecast ? '前回の内容を表示しています。' : ''}`);
-    }
-    state.warnings = wr.status === 'fulfilled' ? wr.value : { error: true };
-    renderHeader(); renderForecast(); renderWarnings();
-    if (state.view === 'radar') radar.center(p);
+    if (p.geo && locate) await getPosition().then((pos) => { if (isCurrent()) setGeoCoordinates(p, pos); }).catch(() => {});
+    if (!isCurrent()) return;
+    if (state.view === 'radar' && p.geo) radar.center(p);
+    const jma = resolveJma(p).then((area) => {
+      if (p.geo && isCurrent()) updateGeoName(p, area);
+      return area;
+    });
+    await Promise.all([
+      fetchForecast(p).then((forecast) => {
+        if (!isCurrent()) return;
+        state.forecast = forecast;
+        state.fetchedAt = Date.now();
+        store.set('cache', { id: p.id, at: state.fetchedAt, forecast });
+        showMessage('');
+        renderHeader();
+        renderForecast();
+      }, (error) => {
+        if (isCurrent()) showMessage(`予報を取得できませんでした（${esc(error?.message || '通信エラー')}）。${state.forecast ? '前回の内容を表示しています。' : ''}`);
+      }),
+      jma.then(fetchWarnings).catch(() => ({ error: true })).then((warnings) => {
+        if (!isCurrent()) return;
+        state.warnings = warnings;
+        renderWarnings();
+      }),
+      jma.then(fetchJmaForecast).catch(() => null).then((data) => {
+        if (isCurrent()) renderJmaForecast(data);
+      }),
+    ]);
   } finally {
-    loading = false;
-    $('refreshBtn').classList.remove('spin');
+    if (activeRefresh === request) {
+      activeRefresh = null;
+      $('refreshBtn').classList.remove('spin');
+    }
   }
 }
 
@@ -336,24 +621,56 @@ function getPosition() {
     );
   });
 }
-async function updateGeo(p) {
-  const pos = await getPosition();
+function setGeoCoordinates(p, pos) {
   p.lat = pos.lat; p.lon = pos.lon;
-  try {
-    const rev = await getJSON(`https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${pos.lat}&lon=${pos.lon}`);
-    const jma = await resolveJma(p);
-    p.name = jma ? `現在地（${jma.name}${rev.results && rev.results.lv01Nm ? ' ' + rev.results.lv01Nm : ''}）` : '現在地';
-  } catch (e) { p.name = '現在地'; }
   savePlaces();
+}
+
+function updateGeoName(p, jma) {
+  p.name = jma ? `現在地（${jma.name}${jma.town ? ' ' + jma.town : ''}）` : '現在地';
+  savePlaces();
+  renderHeader();
 }
 
 /* ---------- 地点の管理 ---------- */
 function savePlaces() { store.set('places', state.places); store.set('currentId', state.currentId); }
-function selectPlace(id) {
+function selectPlace(id, locate = true) {
+  const changed = state.currentId !== id;
   state.currentId = id; savePlaces();
-  state.forecast = null; state.warnings = null; state.fetchedAt = 0;
-  $('placeDlg').close();
-  refresh(true);
+  if (changed || !locate) {
+    activeRefresh = null;
+    $('refreshBtn').classList.remove('spin');
+    state.forecast = null; state.warnings = null; state.fetchedAt = 0;
+    $('hourlyList').innerHTML = '';
+    $('weekList').innerHTML = '';
+    $('hourChartScroll').scrollLeft = 0;
+    renderForecast();
+    renderWarnings();
+    renderJmaForecast(null);
+    radar.center(currentPlace());
+  }
+  return refresh(true, locate);
+}
+
+function bindPlaceSwipe() {
+  const view = $('view-now');
+  let start = null;
+  view.addEventListener('touchstart', (e) => {
+    const touch = e.touches[0];
+    start = e.touches.length === 1 && !e.target.closest('.chart-scroll, button, a, summary')
+      ? { x: touch.clientX, y: touch.clientY } : null;
+  }, { passive: true });
+  view.addEventListener('touchcancel', () => { start = null; }, { passive: true });
+  view.addEventListener('touchend', (e) => {
+    if (!start) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x, dy = touch.clientY - start.y;
+    start = null;
+    if (Math.abs(dx) < 72 || Math.abs(dx) < 1.6 * Math.abs(dy)) return;
+    const i = state.places.indexOf(currentPlace());
+    const next = state.places[i + (dx < 0 ? 1 : -1)];
+    if (next) selectPlace(next.id);
+  }, { passive: true });
 }
 function renderPlaceList() {
   const ul = $('placeList');
@@ -387,6 +704,7 @@ async function searchPlaces(q) {
         const name = r.properties.title.replace(/^(東京都|北海道|(?:京都|大阪)府|.{2,3}県)(?=.)/, '');
         const p = { id: 'p' + Date.now().toString(36), name, lat, lon };
         state.places.push(p);
+        $('placeDlg').close();
         selectPlace(p.id);
       };
     });
@@ -409,10 +727,42 @@ const EvenZoomTileLayer = window.L ? L.TileLayer.extend({
   },
 }) : null;
 
+const NOWCAST = 'https://www.jma.go.jp/bosai/jmatile/data/nowc';
+function nowcastFrames(frames, element) {
+  return frames.filter((f) => f.elements?.includes(element))
+    .sort((a, b) => a.validtime.localeCompare(b.validtime));
+}
+
+function radarTimestamp(v) {
+  return Date.UTC(+v.slice(0, 4), +v.slice(4, 6) - 1, +v.slice(6, 8), +v.slice(8, 10), +v.slice(10, 12), +v.slice(12, 14));
+}
+
+function radarTimeLabel(v) {
+  return new Date(radarTimestamp(v)).toLocaleTimeString('ja-JP', {
+    hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo',
+  });
+}
+
+function closestThunderFrame(frames, validtime) {
+  const target = radarTimestamp(validtime);
+  let nearest = null, distance = Infinity;
+  for (const frame of frames) {
+    const next = Math.abs(radarTimestamp(frame.validtime) - target);
+    if (next < distance || (next === distance && frame.basetime > nearest.basetime)) {
+      nearest = frame;
+      distance = next;
+    }
+  }
+  return nearest;
+}
+
 const radar = {
   map: null, layers: {}, frames: [], idx: 0, timer: null, marker: null, loadedAt: 0,
+  refreshTimer: null, loading: false,
+  thunderFrames: [], thunderLayer: null, thunderUrl: '', thunderLoading: false, thunderError: false, thunderLoadedAt: 0,
   init() {
-    if (this.map || !window.L) return;
+    if (this.map) return;
+    if (!window.L) { this.setStatus('地図を読み込めませんでした。'); return; }
     this.map = L.map('map', { zoomControl: true, attributionControl: true, minZoom: 4, maxZoom: 13 });
     L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
       maxZoom: 13, maxNativeZoom: 18,
@@ -422,24 +772,56 @@ const radar = {
     this.map.setView(p ? [p.lat, p.lon] : [35.68, 139.76], 9);
     $('radarSlider').addEventListener('input', (e) => { this.stop(); this.show(Number(e.target.value)); });
     $('radarPlay').addEventListener('click', () => (this.timer ? this.stop() : this.play()));
+    $('radarThunder').addEventListener('change', () => {
+      this.showThunder();
+      if ($('radarThunder').checked) this.loadThunder();
+    });
   },
   center(p) {
-    if (!this.map || !p) return;
+    if (!this.map) return;
+    if (!p) {
+      if (this.marker) this.marker.remove();
+      this.marker = null;
+      return;
+    }
     this.map.setView([p.lat, p.lon], Math.max(this.map.getZoom(), 8));
     if (this.marker) this.marker.setLatLng([p.lat, p.lon]);
     else this.marker = L.circleMarker([p.lat, p.lon], { radius: 6, color: '#fff', weight: 2, fillColor: '#2f6fd6', fillOpacity: 1 }).addTo(this.map);
   },
-  async load() {
-    if (Date.now() - this.loadedAt < 4 * 60 * 1000 && this.frames.length) return;
+  setStatus(text) {
+    $('radarStatus').textContent = text;
+    $('radarStatus').hidden = !text;
+  },
+  activate() {
+    if (!this.map || document.visibilityState === 'hidden' || this.refreshTimer) return;
+    this.update();
+    this.refreshTimer = setInterval(() => this.update(true), RADAR_REFRESH_MS);
+  },
+  deactivate() {
+    clearInterval(this.refreshTimer);
+    this.refreshTimer = null;
+    this.stop();
+  },
+  update(force = false) {
+    if (!this.map) return;
+    this.load(force);
+    if ($('radarThunder').checked) this.loadThunder(force);
+  },
+  async load(force) {
+    if (this.loading || (!force && Date.now() - this.loadedAt < RADAR_REFRESH_MS)) return;
+    this.loading = true;
+    if (!this.frames.length) this.setStatus('雨雲データを読み込んでいます…');
     try {
       const [past, fut] = await Promise.all([
-        getJSON('https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N1.json'),
-        getJSON('https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N2.json'),
+        getJSON(`${NOWCAST}/targetTimes_N1.json`),
+        getJSON(`${NOWCAST}/targetTimes_N2.json`),
       ]);
-      const pastF = past.filter((t) => t.elements.includes('hrpns')).sort((a, b) => a.validtime.localeCompare(b.validtime)).slice(-13);
-      const latest = pastF[pastF.length - 1];
-      const futF = fut.filter((t) => t.elements.includes('hrpns') && t.validtime > latest.validtime)
-        .sort((a, b) => a.validtime.localeCompare(b.validtime)).filter((_, i) => i % 2 === 1); // 10分おき
+      const pastF = nowcastFrames(past, 'hrpns').slice(-13);
+      const latest = pastF.at(-1);
+      if (!latest) throw new Error('雨雲データなし');
+      const futF = nowcastFrames(fut, 'hrpns').filter((t) => t.validtime > latest.validtime)
+        .filter((_, i) => i % 2 === 1); // 10分おき
+      const selectedTime = this.idx === this.nowIdx ? null : this.frames[this.idx]?.validtime;
       Object.values(this.layers).forEach((l) => this.map.removeLayer(l));
       this.layers = {};
       this.frames = [...pastF.map((t) => ({ ...t, future: false })), ...futF.map((t) => ({ ...t, future: true }))];
@@ -447,41 +829,87 @@ const radar = {
       this.loadedAt = Date.now();
       const s = $('radarSlider');
       s.max = String(this.frames.length - 1);
-      this.show(this.nowIdx);
+      s.disabled = false;
+      $('radarPlay').disabled = this.frames.length < 2;
+      const sameTime = this.frames.findIndex((f) => f.validtime === selectedTime);
+      this.show(sameTime < 0 ? this.nowIdx : sameTime);
+      this.setStatus('');
     } catch (e) {
-      $('radarTime').textContent = '取得失敗';
+      this.setStatus(this.frames.length ? '雨雲データを更新できませんでした。前回の内容を表示しています。' : '雨雲データを取得できませんでした。');
+    } finally {
+      this.loading = false;
     }
+  },
+  async loadThunder(force = false) {
+    if (this.thunderLoading || (!force && Date.now() - this.thunderLoadedAt < RADAR_REFRESH_MS)) return;
+    this.thunderLoading = true;
+    this.showThunder();
+    try {
+      const frames = await getJSON(`${NOWCAST}/targetTimes_N3.json`);
+      this.thunderFrames = nowcastFrames(frames, 'thns');
+      this.thunderLoadedAt = Date.now();
+      this.thunderError = false;
+    } catch (e) {
+      this.thunderFrames = [];
+      this.thunderLoadedAt = 0;
+      this.thunderError = true;
+    } finally {
+      this.thunderLoading = false;
+      this.showThunder();
+    }
+  },
+  showThunder() {
+    const enabled = $('radarThunder').checked;
+    $('thunderLegend').hidden = !enabled;
+    const rain = this.frames[this.idx];
+    const frame = enabled && rain ? closestThunderFrame(this.thunderFrames, rain.validtime) : null;
+    const label = $('thunderTime');
+    if (!frame) {
+      if (this.thunderLayer) this.thunderLayer.remove();
+      this.thunderLayer = null;
+      this.thunderUrl = '';
+      label.textContent = !enabled ? '' : this.thunderLoading ? '読み込み中…'
+        : this.thunderError ? '雷データを取得できませんでした'
+        : rain ? '雷データなし' : '雨雲データを待っています';
+      return;
+    }
+    const url = `${NOWCAST}/${frame.basetime}/none/${frame.validtime}/surf/thns/{z}/{x}/{y}.png`;
+    if (this.thunderLayer && url !== this.thunderUrl) this.thunderLayer.setUrl(url);
+    if (!this.thunderLayer) this.thunderLayer = new EvenZoomTileLayer(url, {
+      opacity: 0.8, maxNativeZoom: 10, minNativeZoom: 4, maxZoom: 13, zIndex: 6,
+    }).addTo(this.map);
+    this.thunderUrl = url;
+    label.textContent = `雷 ${radarTimeLabel(frame.validtime)}${frame.validtime > frame.basetime ? ' 予測' : ''}`;
   },
   layer(f) {
     const key = f.basetime + f.validtime;
     if (!this.layers[key]) {
-      this.layers[key] = new EvenZoomTileLayer(`https://www.jma.go.jp/bosai/jmatile/data/nowc/${f.basetime}/none/${f.validtime}/surf/hrpns/{z}/{x}/{y}.png`, {
+      this.layers[key] = new EvenZoomTileLayer(`${NOWCAST}/${f.basetime}/none/${f.validtime}/surf/hrpns/{z}/{x}/{y}.png`, {
         opacity: 0, maxNativeZoom: 10, minNativeZoom: 4, maxZoom: 13, zIndex: 5,
       }).addTo(this.map);
     }
     return this.layers[key];
   },
   show(i) {
-    if (!this.frames.length) return;
+    if (!this.frames[i]) return;
     this.idx = i;
     const f = this.frames[i];
     Object.values(this.layers).forEach((l) => l.setOpacity(0));
     this.layer(f).setOpacity(0.75);
     const nxt = this.frames[i + 1]; if (nxt) this.layer(nxt); // 先読み
-    const v = f.validtime; // UTC YYYYMMDDhhmmss
-    const dt = new Date(Date.UTC(+v.slice(0, 4), +v.slice(4, 6) - 1, +v.slice(6, 8), +v.slice(8, 10), +v.slice(10, 12)));
-    const tt = dt.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' });
+    const tt = radarTimeLabel(f.validtime);
     const el = $('radarTime');
     el.textContent = i === this.nowIdx ? `${tt} 現在` : f.future ? `${tt} 予測` : tt;
     el.classList.toggle('future', !!f.future);
     $('radarSlider').value = String(i);
+    this.showThunder();
   },
   play() {
+    if (this.frames.length < 2) return;
     $('radarPlay').textContent = '❚❚'; $('radarPlay').setAttribute('aria-label', '一時停止');
-    let i = this.idx >= this.frames.length - 1 ? 0 : this.idx;
+    if (this.idx >= this.frames.length - 1) this.show(0);
     this.timer = setInterval(() => {
-      i = i >= this.frames.length - 1 ? 0 : i + 1;
-      this.show(i);
+      this.show((this.idx + 1) % this.frames.length);
     }, 700);
   },
   stop() {
@@ -498,44 +926,70 @@ function setView(v) {
   $('warnings').style.display = v === 'radar' ? 'none' : '';
   if (v === 'radar') {
     radar.init();
-    setTimeout(() => { if (radar.map) { radar.map.invalidateSize(); radar.center(currentPlace()); radar.load(); } }, 50);
-  } else radar.stop();
+    if (radar.map) {
+      radar.map.invalidateSize();
+      radar.center(currentPlace());
+      radar.activate();
+    }
+  } else radar.deactivate();
   window.scrollTo(0, 0);
 }
 
 /* ---------- 起動 ---------- */
 function boot() {
+  state.currentId = currentPlace()?.id ?? null;
+  $('appVersion').textContent = 'v' + VERSION;
+  $('radarThunder').checked = false;
   document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  $('placeChips').addEventListener('click', (e) => {
+    const chip = e.target.closest('.place-chip');
+    if (chip) selectPlace(chip.dataset.id);
+  });
+  bindPlaceSwipe();
+  $('weekList').addEventListener('click', (e) => {
+    const row = e.target.closest('.wrow');
+    if (!row) return;
+    const open = row.getAttribute('aria-expanded') === 'true';
+    row.setAttribute('aria-expanded', String(!open));
+    $(row.getAttribute('aria-controls')).hidden = open;
+  });
   $('placeBtn').addEventListener('click', openPlaces);
   $('placeClose').addEventListener('click', () => $('placeDlg').close());
-  $('refreshBtn').addEventListener('click', () => { refresh(true); if (state.view === 'radar') { radar.loadedAt = 0; radar.load(); } });
+  $('refreshBtn').addEventListener('click', () => { refresh(true); if (state.view === 'radar') radar.update(true); });
   $('searchForm').addEventListener('submit', (e) => { e.preventDefault(); const q = $('searchInput').value.trim(); if (q) searchPlaces(q); });
   $('useGeo').addEventListener('click', async () => {
     const btn = $('useGeo'); btn.disabled = true; btn.textContent = '📍 現在地を取得中…';
     try {
+      const pos = await getPosition();
       let p = state.places.find((x) => x.geo);
-      if (!p) { p = { id: 'geo', name: '現在地', geo: true, lat: 0, lon: 0 }; state.places.unshift(p); }
-      await updateGeo(p);
-      selectPlace(p.id);
+      if (!p) { p = { id: 'geo', name: '現在地', geo: true }; state.places.unshift(p); }
+      setGeoCoordinates(p, pos);
+      $('placeDlg').close();
+      selectPlace(p.id, false);
     } catch (e) {
-      state.places = state.places.filter((x) => !(x.geo && x.lat === 0 && x.lon === 0));
       alert(e.message + '。検索で地点を追加することもできます。');
     } finally { btn.disabled = false; btn.textContent = '📍 現在地を使う'; }
   });
   $('placeList').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.id) selectPlace(b.dataset.id);
+    if (b.dataset.id) {
+      $('placeDlg').close();
+      selectPlace(b.dataset.id);
+    }
     else if (b.dataset.del) {
       const p = state.places.find((x) => x.id === b.dataset.del);
       if (p && confirm(`「${p.name}」を削除しますか？`)) {
         state.places = state.places.filter((x) => x.id !== p.id);
-        if (state.currentId === p.id) { state.currentId = state.places[0] ? state.places[0].id : null; state.forecast = null; state.warnings = null; }
-        savePlaces(); renderPlaceList(); refresh(true);
+        if (state.currentId === p.id) {
+          selectPlace(state.places[0]?.id ?? null);
+        } else savePlaces();
+        renderPlaceList();
+        renderHeader();
       }
     } else if (b.dataset.up) {
       const i = Number(b.dataset.up);
       [state.places[i - 1], state.places[i]] = [state.places[i], state.places[i - 1]];
-      savePlaces(); renderPlaceList();
+      savePlaces(); renderPlaceList(); renderHeader();
     }
   });
   $('shareBtn').addEventListener('click', async () => {
@@ -546,13 +1000,18 @@ function boot() {
       else { await navigator.clipboard.writeText(url); alert('アドレスをコピーしました:\n' + url); }
     } catch (e) { /* 取り消し */ }
   });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(false); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      refresh(false);
+      if (state.view === 'radar') radar.activate();
+    } else radar.deactivate();
+  });
 
   // 前回の内容を先に出す（オフライン時も見られる）
   const cache = store.get('cache', null);
   const p = currentPlace();
   if (cache && p && cache.id === p.id) {
-    state.forecast = cache.forecast; state.forecastFor = p.id; state.fetchedAt = cache.at;
+    state.forecast = cache.forecast; state.fetchedAt = cache.at;
     renderForecast();
   }
   setView(['now', 'hourly', 'week', 'radar'].includes(state.view) ? state.view : 'now');
