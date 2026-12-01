@@ -26,5 +26,5 @@
         android:textColor="@color/widget_text" android:textSize="12sp" />
     <ImageView
         android:id="@+id/widget_rain_timeline" android:layout_width="match_parent"
-        android:layout_height="0dp" android:layout_weight="1" android:scaleType="fitXY" />
+        android:layout_height="0dp" android:layout_weight="1" android:scaleType="fitCenter" />
 </LinearLayout>

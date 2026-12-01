@@ -10,12 +10,15 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import androidx.core.os.BundleCompat
 import org.json.JSONObject
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 class FourDayWidget : ForecastWidget()
@@ -45,7 +48,7 @@ abstract class ForecastWidget : AppWidgetProvider() {
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
-        synchronized(WeatherState.lock) { AdvancedWidgets.render(context, id) }
+        synchronized(WeatherState.lock) { AdvancedWidgets.render(context, id, resizedOptions = options) }
     }
 
     override fun onDeleted(context: Context, ids: IntArray) {
@@ -110,7 +113,7 @@ internal object AdvancedWidgets {
         state.prefs.edit().putString(key, forecast.data.toString()).putLong("$key:at", requested).apply()
     }
 
-    fun render(context: Context, id: Int, failed: Boolean = false) {
+    fun render(context: Context, id: Int, failed: Boolean = false, resizedOptions: Bundle? = null) {
         val kind = kindOf(context, id) ?: return
         val places = WidgetPlaces(context)
         val place = places.place(id)
@@ -147,7 +150,7 @@ internal object AdvancedWidgets {
             else -> null
         }
         val manager = AppWidgetManager.getInstance(context)
-        val options = manager.getAppWidgetOptions(id)
+        val options = resizedOptions ?: manager.getAppWidgetOptions(id)
         val placeId = places.selection(id).orEmpty()
         val open = widgetAppIntent(context, id, kind.tab, placeId)
         val config = Intent(context, WidgetPlaceActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
@@ -162,7 +165,13 @@ internal object AdvancedWidgets {
             WidgetOpacity.SOLID -> if (night) R.drawable.widget_background_dark_solid else R.drawable.widget_background_light_solid
         }
 
-        fun layout(expanded: Boolean): RemoteViews {
+        val chartDefault = when (kind) {
+            WidgetKind.TEMPERATURE -> SizeF(290f, 154f)
+            WidgetKind.RAIN_TIMELINE -> SizeF(280f, 96f)
+            else -> null
+        }
+
+        fun layout(expanded: Boolean, chartSize: SizeF? = null): RemoteViews {
             val resource = if (kind.isSmall) {
                 if (expanded) R.layout.widget_small_wide else R.layout.widget_small
             } else kind.layout
@@ -195,7 +204,7 @@ internal object AdvancedWidgets {
                 WidgetKind.TEMPERATURE -> {
                     views.setTextColor(R.id.advanced_current, text)
                     views.setTextColor(R.id.advanced_status, muted)
-                    renderTemperature(themed, options, views, forecast, status)
+                    renderTemperature(themed, checkNotNull(chartSize), views, forecast, status)
                 }
                 WidgetKind.RAIN -> {
                     views.setTextColor(R.id.widget_weather_line, text)
@@ -206,7 +215,7 @@ internal object AdvancedWidgets {
                     now, place, status, expanded, text, muted)
                 WidgetKind.RAIN_TIMELINE -> {
                     views.setTextColor(R.id.advanced_status, text)
-                    renderRainTimeline(themed, options, views, forecast?.rainTimeline(now), status)
+                    renderRainTimeline(themed, checkNotNull(chartSize), views, place?.name, forecast?.rainTimeline(now), status)
                 }
             }
             return views
@@ -220,10 +229,32 @@ internal object AdvancedWidgets {
             kind == WidgetKind.BASIC -> SizeF(130f, 82f)
             else -> null
         }
-        val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && expandedSize != null) {
-            RemoteViews(mapOf(SizeF(1f, 1f) to layout(false), expandedSize to layout(true)))
-        } else layout(expandedSize != null && minWidth >= expandedSize.width && minHeight >= expandedSize.height)
+        val views = when {
+            chartDefault != null -> chartViews(options, chartDefault) { layout(false, it) }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && expandedSize != null ->
+                RemoteViews(mapOf(SizeF(1f, 1f) to layout(false), expandedSize to layout(true)))
+            else -> layout(expandedSize != null && minWidth >= expandedSize.width && minHeight >= expandedSize.height)
+        }
         manager.updateAppWidget(id, views)
+    }
+
+    private fun chartViews(options: Bundle, default: SizeF, create: (SizeF) -> RemoteViews): RemoteViews {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val sizes = BundleCompat.getParcelableArrayList(options, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
+                .orEmpty().filter { it.width > 0 && it.height > 0 }.distinct()
+            if (sizes.size == 1) return create(sizes.single())
+            // 端末の向きと折りたたみ状態で変わる実寸に対応する。
+            if (sizes.isNotEmpty()) return RemoteViews(sizes.take(4).associateWith(create))
+        }
+
+        // 実寸一覧がないランチャーでは、幅が狭く高さが大きい方が縦向き。
+        val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: default.width.toInt()
+        val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT).takeIf { it > 0 } ?: default.height.toInt()
+        val maxWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH).coerceAtLeast(minWidth)
+        val maxHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).coerceAtLeast(minHeight)
+        val portrait = SizeF(minWidth.toFloat(), maxHeight.toFloat())
+        val landscape = SizeF(maxWidth.toFloat(), minHeight.toFloat())
+        return if (portrait == landscape) create(portrait) else RemoteViews(create(landscape), create(portrait))
     }
 
     private fun renderBasic(views: RemoteViews, forecast: NativeForecast?, cat: WeatherCat?, now: Instant,
@@ -295,7 +326,7 @@ internal object AdvancedWidgets {
         }
     }
 
-    private fun renderTemperature(context: Context, options: Bundle, views: RemoteViews, forecast: NativeForecast?, status: String?) {
+    private fun renderTemperature(context: Context, size: SizeF, views: RemoteViews, forecast: NativeForecast?, status: String?) {
         val series = forecast?.widgetTime()?.let(forecast::widgetTemperatures)
         val hasData = series?.highest != null || series?.past?.any { it?.temperature != null } == true
         views.setTextViewText(R.id.advanced_current, forecast?.widgetCurrent() ?: "気温グラフ")
@@ -303,7 +334,7 @@ internal object AdvancedWidgets {
         views.setTextViewText(R.id.advanced_status, status ?: "気温のデータがありません")
         views.setViewVisibility(R.id.widget_graph, if (hasData) View.VISIBLE else View.GONE)
         if (hasData) {
-            views.setImageViewBitmap(R.id.widget_graph, WidgetGraphics.temperature(context, options, series))
+            views.setImageViewBitmap(R.id.widget_graph, WidgetGraphics.temperature(context, size, series))
             val range = listOfNotNull(series.highest?.let { "最高 ${it.value}℃" }, series.lowest?.let { "最低 ${it.value}℃" })
             views.setContentDescription(R.id.widget_graph, (listOf("気温、実線は今後24時間、点線は過去24時間") + range).joinToString("、"))
         }
@@ -335,11 +366,21 @@ internal object AdvancedWidgets {
         }
     }
 
-    private fun renderRainTimeline(context: Context, options: Bundle, views: RemoteViews, timeline: RainTimeline?, status: String?) {
-        views.setTextViewText(R.id.advanced_status, status ?: timeline?.summary() ?: "降水データなし")
+    private fun renderRainTimeline(context: Context, size: SizeF, views: RemoteViews, placeName: String?,
+        timeline: RainTimeline?, status: String?) {
+        val message = status ?: timeline?.summary() ?: "降水データなし"
+        val metrics = context.resources.displayMetrics
+        val lineHeight = ceil(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, metrics) / metrics.density * 1.25f)
+        val headerHeight = maxOf(20f, lineHeight) + 4f
+        val summaryOnOwnLine = size.height - headerHeight - lineHeight >= 20f
+        views.setViewVisibility(R.id.advanced_status, if (summaryOnOwnLine) View.VISIBLE else View.GONE)
+        if (summaryOnOwnLine) views.setTextViewText(R.id.advanced_status, message)
+        else views.setTextViewText(R.id.advanced_place, listOfNotNull(placeName, message).joinToString("　"))
         views.setViewVisibility(R.id.widget_rain_timeline, if (timeline == null) View.GONE else View.VISIBLE)
         if (timeline != null) {
-            views.setImageViewBitmap(R.id.widget_rain_timeline, WidgetGraphics.rainTimeline(context, options, timeline))
+            val graphWidth = (size.width - 14).roundToInt()
+            val graphHeight = (size.height - headerHeight - if (summaryOnOwnLine) lineHeight else 0f).roundToInt()
+            views.setImageViewBitmap(R.id.widget_rain_timeline, WidgetGraphics.rainTimeline(context, graphWidth, graphHeight, timeline))
             views.setContentDescription(R.id.widget_rain_timeline, "これから2時間とその先12時間の降水量。棒が高いほど強い降水、斜線は欠測")
         }
     }

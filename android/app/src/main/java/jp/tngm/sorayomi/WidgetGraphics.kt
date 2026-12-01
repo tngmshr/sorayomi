@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import android.os.Bundle
+import android.util.SizeF
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -34,9 +35,9 @@ internal fun widgetIcon(code: Int, daylight: Boolean = true): WidgetIcon = when 
 }
 
 internal object WidgetGraphics {
-    fun temperature(context: Context, options: Bundle, series: TemperatureSeries): Bitmap {
-        val width = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 290) - 16).coerceIn(204, 640)
-        val height = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 154) - 40).coerceIn(86, 210)
+    fun temperature(context: Context, size: SizeF, series: TemperatureSeries): Bitmap {
+        val width = (size.width - 16).roundToInt().coerceAtLeast(128)
+        val height = (size.height - 40).roundToInt().coerceAtLeast(52)
         return bitmap(context, width, height, 190_000) { canvas ->
             val muted = context.getColor(R.color.widget_muted)
             val accent = context.getColor(R.color.widget_border)
@@ -190,10 +191,10 @@ internal object WidgetGraphics {
         }
     }
 
-    fun rainTimeline(context: Context, options: Bundle, timeline: RainTimeline): Bitmap {
-        val width = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 280) - 14).coerceIn(200, 600)
-        val height = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 74) - 37).coerceIn(29, 90)
-        return bitmap(context, width, height, 90_000) { canvas ->
+    fun rainTimeline(context: Context, chartWidth: Int, chartHeight: Int, timeline: RainTimeline): Bitmap {
+        val width = chartWidth.coerceAtLeast(128)
+        val height = chartHeight.coerceAtLeast(19)
+        return bitmap(context, width, height, 140_000) { canvas ->
             val text = textPaint(context.getColor(R.color.widget_muted), 9f)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             val wet = context.getColor(R.color.widget_rain_medium)
