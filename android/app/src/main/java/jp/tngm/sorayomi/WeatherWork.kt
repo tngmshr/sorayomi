@@ -36,7 +36,7 @@ internal object WeatherWork {
         val manager = WorkManager.getInstance(context)
         val settings = state.settings
         val hasPlace = state.place != null
-        if ((hasPlace && (settings.enabled || WeatherWidget.hasWidgets(context))) || AdvancedWidgets.targets(context).isNotEmpty()) {
+        if ((hasPlace && settings.enabled) || AdvancedWidgets.targets(context).isNotEmpty()) {
             manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
                 PeriodicWorkRequestBuilder<WeatherWorker>(30, TimeUnit.MINUTES)
                     .setInitialDelay(30, TimeUnit.MINUTES).setConstraints(online).build())
@@ -77,12 +77,14 @@ internal object WeatherNotifications {
     const val WARNINGS = "warnings"
     const val RAIN = "rain"
     const val MORNING = "morning"
+    const val UMBRELLA = "umbrella"
 
     fun createChannels(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
             NotificationChannel(WARNINGS, "警報・注意報", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(RAIN, "1時間以内に雨", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(MORNING, "朝の天気", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(UMBRELLA, "明日は傘が必要", NotificationManager.IMPORTANCE_DEFAULT),
         ))
     }
 
@@ -117,9 +119,19 @@ internal fun weatherAppIntent(context: Context): PendingIntent =
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
+internal const val WIDGET_TAB = "jp.tngm.sorayomi.WIDGET_TAB"
+internal const val WIDGET_PLACE = "jp.tngm.sorayomi.WIDGET_PLACE"
+
+internal fun widgetAppIntent(context: Context, id: Int, tab: String, place: String): PendingIntent =
+    PendingIntent.getActivity(context, id, Intent(context, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .putExtra(WIDGET_TAB, tab).putExtra(WIDGET_PLACE, place),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
 class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     private val state = WeatherState(applicationContext)
     private val prefs = state.prefs
+    private val warningDownloads = mutableMapOf<String, WarningDownload>()
 
     override fun doWork(): Result {
         val context = applicationContext
@@ -134,16 +146,13 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         val place = state.place
         val settings = state.settings
         WeatherNotifications.createChannels(context)
-        val widget = !morningOnly && WeatherWidget.hasWidgets(context)
         val rain = !morningOnly && settings.rain && rainAllowed()
         val morning = morningDate(settings) != null && WeatherNotifications.allowed(context, WeatherNotifications.MORNING)
-        val forecast = if (place != null && (widget || rain || morning)) downloadForecast(place) else null
-        if (place != null && forecast != null) refreshDefault(place, forecast, widget, rain, morning)
-        val warnWidget = state.showCat && (widget || targets.any {
-            it.kind != WidgetKind.TEMPERATURE && it.place.warningArea == place?.warningArea
-        })
+        val umbrella = !morningOnly && umbrellaDate(settings) != null && WeatherNotifications.allowed(context, WeatherNotifications.UMBRELLA)
+        val forecast = if (place != null && (rain || morning || umbrella)) downloadForecast(place) else null
+        if (place != null && forecast?.forecast != null) refreshDefault(place, forecast.forecast, rain, morning, umbrella)
         val warnNotification = !morningOnly && settings.warnings && WeatherNotifications.allowed(context, WeatherNotifications.WARNINGS)
-        if (place != null && (warnWidget || warnNotification)) refreshWarnings(place, warnWidget, warnNotification)
+        if (place != null && warnNotification) refreshWarnings(place)
         val alreadyFetched = if (place != null && forecast != null) mapOf(place.key to forecast) else emptyMap()
         refreshWidgets(targets, alreadyFetched)
         if (morningOnly) synchronized(WeatherState.lock) {
@@ -155,6 +164,17 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
     }
 
     private data class ForecastDownload(val requested: Long, val forecast: NativeForecast?)
+    private data class WarningDownload(val requested: Long, val warnings: List<JmaWarning>?)
+
+    private fun downloadWarnings(place: WeatherPlace): WarningDownload? {
+        val area = place.warningArea ?: return null
+        val office = place.office ?: return null
+        val code = place.code ?: return null
+        return warningDownloads.getOrPut(area) {
+            val requested = System.currentTimeMillis()
+            WarningDownload(requested, runCatching { WeatherData.warnings(office, code) }.getOrNull())
+        }
+    }
 
     private fun downloadForecast(place: WeatherPlace): ForecastDownload {
         val requested = System.currentTimeMillis()
@@ -177,6 +197,20 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
                     AdvancedWidgets.render(context, widget.id, failed = forecast == null)
                 }
             }
+            for ((_, group) in widgets.filter { it.place.warningArea != null }.groupBy { it.place.warningArea }) {
+                if (isStopped) return
+                val areaPlace = group.first().place
+                val download = downloadWarnings(areaPlace) ?: continue
+                val warnings = download.warnings ?: continue
+                synchronized(WeatherState.lock) {
+                    if (isStopped) return
+                    if (state.saveWidgetWarning(areaPlace, download.requested, warnings.any { it.level >= 3 })) {
+                        for (widget in group) if (places.place(widget.id)?.warningArea == areaPlace.warningArea) {
+                            AdvancedWidgets.render(context, widget.id, failed = forecast == null)
+                        }
+                    }
+                }
+            }
             val radar = widgets.filter { it.kind == WidgetKind.RAIN && places.place(it.id)?.key == key }
             if (radar.isNotEmpty() && !isStopped && WidgetRadar.refresh(context, place)) synchronized(WeatherState.lock) {
                 for (widget in radar) if (places.place(widget.id)?.key == key) {
@@ -186,17 +220,11 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         }
     }
 
-    private fun refreshDefault(place: WeatherPlace, download: ForecastDownload, widget: Boolean, rain: Boolean, morning: Boolean) {
-        val (requested, forecast) = download
+    private fun refreshDefault(place: WeatherPlace, forecast: NativeForecast, rain: Boolean, morning: Boolean, umbrella: Boolean) {
         val now = Instant.now()
         synchronized(WeatherState.lock) {
             val current = state.place
             if (isStopped || current?.key != place.key) return
-            if (widget && requested >= prefs.getLong("widgetAt", 0L)) {
-                if (forecast != null) prefs.edit().putString("widgetForecast", forecast.data.toString()).putLong("widgetAt", requested).apply()
-                WeatherWidget.render(applicationContext, failed = forecast == null)
-            }
-            if (forecast == null) return
             val settings = state.settings
             if (rain && settings.rain && rainAllowed()) {
                 val start = runCatching { forecast.rainStart(now) }.getOrNull()
@@ -211,6 +239,14 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
                 if (text != null && WeatherNotifications.send(applicationContext, WeatherNotifications.MORNING, 3,
                         "${current.name}の今日の天気", text)) {
                     prefs.edit().putString("morningDate", date).apply()
+                }
+            }
+            val evening = if (umbrella) umbrellaDate(settings) else null
+            if (evening != null) {
+                val text = forecast.tomorrowUmbrella(now)
+                if (text != null && WeatherNotifications.send(applicationContext, WeatherNotifications.UMBRELLA, 4,
+                        "${current.name}は明日、傘が必要", text)) {
+                    prefs.edit().putString("umbrellaDate", evening).apply()
                 }
             }
         }
@@ -230,19 +266,24 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         }
     }
 
-    private fun refreshWarnings(place: WeatherPlace, widget: Boolean, notify: Boolean) {
+    private fun umbrellaDate(settings: WeatherSettings): String? {
+        if (!settings.umbrella) return null
+        val now = ZonedDateTime.now()
+        val date = now.toLocalDate().toString()
+        return date.takeIf { now.hour in 18..20 && prefs.getString("umbrellaDate", null) != date }
+    }
+
+    private fun refreshWarnings(place: WeatherPlace) {
         val office = place.office ?: return
         val areaCode = place.code ?: return
         val key = "warnings:$office:$areaCode"
-        val requested = System.currentTimeMillis()
-        val warnings = runCatching { WeatherData.warnings(office, areaCode) }.getOrNull() ?: return
+        val download = downloadWarnings(place) ?: return
+        val requested = download.requested
+        val warnings = download.warnings ?: return
         synchronized(WeatherState.lock) {
             val current = state.place
             if (isStopped || current?.office != office || current.code != areaCode) return
-            if (widget && state.showCat && state.saveWidgetWarning(current, requested, warnings.any { it.level >= 3 })) {
-                WeatherWidget.render(applicationContext)
-            }
-            if (!notify || !state.settings.warnings ||
+            if (!state.settings.warnings ||
                 !WeatherNotifications.allowed(applicationContext, WeatherNotifications.WARNINGS) ||
                 requested < prefs.getLong("$key:at", 0L)) return
             val previous = prefs.getString(key, null)?.let(::JSONObject)

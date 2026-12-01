@@ -61,6 +61,7 @@
         </div>
         <div id="nowPop" class="now-pop"></div>
         <div id="rainSoon" class="rain-soon"></div>
+        <p id="rain15" class="rain-15" hidden><strong>この先15時間</strong> <span id="rain15Text"></span></p>
       </div>
     </div>
     <section id="typhoons" hidden aria-label="台風情報"></section>
@@ -115,7 +116,7 @@
           <div id="thunderLegend" class="legend" aria-label="雷の活動度" hidden>
             <span>雷の活動度</span><span><i style="background:#faf500"></i>1</span><span><i style="background:#ff9900"></i>2</span><span><i style="background:#ff2800"></i>3</span><span><i style="background:#b40068"></i>4</span>
           </div>
-          <p class="note">過去1時間から1時間先までの雨雲</p>
+          <p class="note">過去1時間から最大15時間先までの雨雲（1時間より先は1時間ごとの予想）</p>
         </div>
       </details>
       <div class="radar-zoom" role="group" aria-label="地図の操作">
@@ -126,7 +127,7 @@
         </button>
       </div>
       <div class="radar-key" aria-label="降水の強さ（ミリメートル毎時）">
-        <span class="radar-unit">mm/h</span>
+        <span id="radarUnit" class="radar-unit">mm/h</span>
         <span><i style="background:#ff2800"></i>50</span>
         <span><i style="background:#faf500"></i>20</span>
         <span><i style="background:#218cff"></i>5</span>
@@ -134,8 +135,14 @@
       </div>
       <div class="radar-ctl">
         <button id="radarPlay" class="play-btn" type="button" aria-label="再生" disabled>▶</button>
-        <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="時刻" disabled>
-        <output id="radarTime" class="radar-time" aria-live="off">--:--</output>
+        <div class="radar-track">
+          <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="時刻" disabled>
+          <span id="radarBoundary" class="radar-boundary" title="ここから降水短時間予報" aria-hidden="true" hidden></span>
+        </div>
+        <div class="radar-reading">
+          <output id="radarTime" class="radar-time" aria-live="off">--:--</output>
+          <small id="radarInterval" hidden>1時間ごとの予想</small>
+        </div>
       </div>
     </div>
     <div class="source-feedback">
@@ -147,7 +154,7 @@
 
   <footer class="credits">
     <details>
-      <summary>アプリについて <span id="appVersion" class="version">v1.6.0</span></summary>
+      <summary>アプリについて <span id="appVersion" class="version">v1.7.0</span></summary>
       <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図: <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>・<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>（予備は国土地理院）／ 地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
       <p>登録不要・広告なし。地点は この端末の中だけに保存されます。防災の判断は必ず気象庁・自治体の発表で確認してください。</p>
       <p><button id="shareBtn" class="link-btn" aria-label="このアプリのリンクを共有">このアプリを人に教える</button></p>
@@ -198,6 +205,7 @@
     <label><input id="notify-rain" type="checkbox"> 1時間以内に雨</label>
     <label><input id="notify-morning" type="checkbox"> 朝の天気</label>
     <label class="morning-time">朝の通知時刻 <input id="morningTime" type="time" value="07:00" required></label>
+    <label id="umbrellaSetting" hidden><input id="notify-umbrella" type="checkbox"> 明日は傘が必要（夕方）</label>
   </form>
   <p id="notificationPermission" class="inline-status" role="status"></p>
   <button id="notificationSystemSettings" type="button" class="small-btn" hidden>端末の通知設定を開く</button>
@@ -243,6 +251,7 @@
 </dialog>
 
 <script src="cat.js"></script>
+<script src="radar-forecast.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

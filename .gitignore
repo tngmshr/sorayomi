@@ -1,4 +1,6 @@
-dev-samples/
+dev-samples/*
+!dev-samples/rasrf-target-times.json
+!dev-samples/test-rasrf.js
 key.properties
 *.jks
 *.keystore
@@ -6,3 +8,4 @@ build/
 .gradle/
 local.properties
 android/outputs/
+android/.kotlin/

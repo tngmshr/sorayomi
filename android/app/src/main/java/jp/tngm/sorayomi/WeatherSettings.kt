@@ -38,16 +38,18 @@ internal data class WeatherSettings(
     val rain: Boolean,
     val morning: Boolean,
     val morningTime: LocalTime,
+    val umbrella: Boolean = false,
 ) {
-    val enabled: Boolean get() = warnings || rain || morning
+    val enabled: Boolean get() = warnings || rain || morning || umbrella
 
     fun toJson() = JSONObject().put("warnings", warnings).put("rain", rain).put("morning", morning)
-        .put("morningTime", morningTime.toString())
+        .put("morningTime", morningTime.toString()).put("umbrella", umbrella)
 
     companion object {
         fun fromJson(json: JSONObject) = WeatherSettings(
             json.getBoolean("warnings"), json.getBoolean("rain"), json.getBoolean("morning"),
-            LocalTime.parse(json.getString("morningTime").also { require(it.matches(Regex("[0-9]{2}:[0-9]{2}"))) })
+            LocalTime.parse(json.getString("morningTime").also { require(it.matches(Regex("[0-9]{2}:[0-9]{2}"))) }),
+            json.optBoolean("umbrella", false),
         )
     }
 }
@@ -63,17 +65,23 @@ internal class WeatherState(context: Context) {
         get() = prefs.getBoolean("showCat", true)
         set(value) { prefs.edit().putBoolean("showCat", value).apply() }
 
-    fun widgetHasWarning(place: WeatherPlace, now: Long = System.currentTimeMillis()): Boolean =
-        place.warningArea != null && place.warningArea == prefs.getString("widgetWarningArea", null) &&
-            now - prefs.getLong("widgetWarningAt", 0L) in 0..TimeUnit.HOURS.toMillis(1) &&
-            prefs.getBoolean("widgetHasWarning", false)
+    fun widgetHasWarning(place: WeatherPlace, now: Long = System.currentTimeMillis()): Boolean {
+        val area = place.warningArea ?: return false
+        val key = "widgetWarning:$area"
+        val at = prefs.getLong("$key:at", 0L)
+        val (updated, warning) = if (at > 0L) at to prefs.getBoolean(key, false)
+        else if (area == prefs.getString("widgetWarningArea", null))
+            prefs.getLong("widgetWarningAt", 0L) to prefs.getBoolean("widgetHasWarning", false)
+        else return false
+        return warning && now - updated in 0..TimeUnit.HOURS.toMillis(1)
+    }
 
     fun saveWidgetWarning(place: WeatherPlace, requested: Long, warning: Boolean): Boolean {
         val area = place.warningArea ?: return false
-        if (area == prefs.getString("widgetWarningArea", null) && requested < prefs.getLong("widgetWarningAt", 0L)) return false
+        val key = "widgetWarning:$area"
+        if (requested < prefs.getLong("$key:at", 0L)) return false
         val previous = widgetHasWarning(place)
-        prefs.edit().putString("widgetWarningArea", area).putLong("widgetWarningAt", requested)
-            .putBoolean("widgetHasWarning", warning).apply()
+        prefs.edit().putLong("$key:at", requested).putBoolean(key, warning).apply()
         return previous != warning
     }
 

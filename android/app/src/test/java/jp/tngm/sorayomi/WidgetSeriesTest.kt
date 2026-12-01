@@ -11,8 +11,9 @@ object WidgetSeriesTest {
         temperaturesUseTheSameClockForBothDays()
         temperaturesKeepMissingHoursAndIgnoreNonFiniteValues()
         rainUsesQuarterHoursThenThePrecedingHourlySum()
+        timelineKeepsQuarterHourAndHourlyCoverageAcrossMidnight()
         forecastParserHandlesNewAndCachedResponses()
-        println("Kotlin: 気温の過去・今後24時間、極値、欠測、時刻をまたぐ降水の帯、旧予報キャッシュを検証")
+        println("Kotlin: 気温、降水の帯、雨の時間帯の欠測と日付またぎ、旧予報キャッシュを検証")
     }
 
     private fun temperaturesUseTheSameClockForBothDays() {
@@ -75,5 +76,23 @@ object WidgetSeriesTest {
         val old = NativeForecast(data)
         check(old.widgetCurrent() == null && old.widgetTemperatures(anchor).highest == null)
         check(old.widgetRain(anchor)[4] == 1.2)
+        check(old.smallWeather(now).probability == "—")
+        check(old.tomorrowUmbrella(now) == null)
+        check(old.tomorrowUmbrella(now.plusSeconds(86400)) == "明日の降水確率は最大80%です。")
+    }
+
+    private fun timelineKeepsQuarterHourAndHourlyCoverageAcrossMidnight() {
+        val now = LocalDateTime.parse("2026-12-01T23:37")
+        val midnight = now.toLocalDate().plusDays(1).atStartOfDay()
+        val quarterHour = mapOf(midnight.minusMinutes(15) to 0.0, midnight to 0.0, midnight.plusMinutes(15) to 0.2)
+        val hourly = mapOf(midnight.plusHours(2) to 1.0, midnight.plusHours(3) to 0.0)
+        val timeline = rainTimeline(now, quarterHour, hourly, wetNow = false)
+        check(timeline.bars.first() == RainBar(0, 8, 0.0, near = true))
+        check(timeline.bars.last().end == 14 * 60)
+        check(timeline.bars.zipWithNext().all { (a, b) -> a.end == b.start })
+        check(timeline.bars.first { !it.near } == RainBar(120, 143, 1.0, near = false))
+        check(timeline.summary() == "明日0:00ごろ降り始めそう")
+        check(rainTimeline(now, emptyMap(), hourly, wetNow = false).summary() == "明日1時台に雨の可能性")
+        check(rainTimeline(now, emptyMap(), emptyMap(), wetNow = false).summary() == "降水データなし")
     }
 }

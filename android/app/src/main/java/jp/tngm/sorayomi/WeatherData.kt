@@ -47,6 +47,7 @@ internal val weatherClock: DateTimeFormatter = DateTimeFormatter.ofPattern("H時
 private val widgetClock = DateTimeFormatter.ofPattern("HH時mm分", Locale.JAPAN)
 
 internal data class WidgetDay(val date: LocalDate, val code: Int, val high: Double, val low: Double, val rain: Double)
+internal data class SmallWeather(val temperature: String, val probability: String, val code: Int, val daylight: Boolean)
 
 internal class NativeForecast(val data: JSONObject) {
     private val zone = ZoneId.of(data.getString("timezone"))
@@ -84,6 +85,31 @@ internal class NativeForecast(val data: JSONObject) {
         val minutes = data.optJSONObject("minutely_15")
         return rainBand(anchor, minutes?.timed { minutes.number("precipitation", it) }.orEmpty(),
             hourly.timed { hourly.number("precipitation", it) })
+    }
+
+    fun rainTimeline(now: Instant): RainTimeline {
+        val minutes = data.optJSONObject("minutely_15")
+        val local = localTime(now)
+        val anchor = widgetTime()
+        val wetNow = anchor != null && local >= anchor && local < anchor.plusMinutes(30) && current.optDouble("precipitation") >= 0.1
+        return rainTimeline(local, minutes?.timed { minutes.number("precipitation", it) }.orEmpty(),
+            hourly.timed { hourly.number("precipitation", it) }, wetNow)
+    }
+
+    fun smallWeather(now: Instant): SmallWeather {
+        val local = localTime(now)
+        val probability = remainingProbability(local, local.toLocalDate().toString())
+        return SmallWeather(degrees(current.optDouble("temperature_2m")),
+            if (probability.isFinite()) "${probability.roundToInt()}%" else "—",
+            current.optInt("weather_code", -1), current.optInt("is_day", 1) != 0)
+    }
+
+    fun tomorrowUmbrella(now: Instant): String? {
+        val index = todayIndex(localTime(now).toLocalDate().plusDays(1).toString()) ?: return null
+        val code = daily.optJSONArray("weather_code")?.optInt(index, -1) ?: -1
+        val probability = daily.number("precipitation_probability_max", index)
+        if (code !in 51..67 && code !in 80..82 && code !in 95..99) return null
+        return if (probability >= 70) "明日の降水確率は最大${probability.roundToInt()}%です。" else null
     }
 
     fun widgetWeatherKnown(): Boolean = current.optInt("weather_code", -1) >= 0
@@ -137,8 +163,8 @@ internal class NativeForecast(val data: JSONObject) {
     }
 
     private fun remainingProbability(local: LocalDateTime, date: String): Double {
-        val times = hourly.getJSONArray("time")
-        val values = hourly.getJSONArray("precipitation_probability")
+        val times = hourly.optJSONArray("time") ?: return Double.NaN
+        val values = hourly.optJSONArray("precipitation_probability") ?: return Double.NaN
         val hour = local.toString().substring(0, 13)
         return (0 until times.length()).asSequence()
             .filter { times.optString(it).let { time -> time.startsWith(date) && time.take(13) >= hour } }

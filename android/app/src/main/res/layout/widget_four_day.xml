@@ -29,6 +29,7 @@
             android:layout_height="19dp"
             android:layout_marginEnd="4dp"
             android:visibility="gone" />
+        <include layout="@layout/widget_meta" />
         <ImageView
             android:id="@+id/advanced_refresh"
             android:layout_width="32dp"

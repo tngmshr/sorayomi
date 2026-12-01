@@ -2,11 +2,12 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const STALE_MS = 10 * 60 * 1000;
 const RADAR_REFRESH_MS = 5 * 60 * 1000;
 const CHART_STEP = 57;
 const ANDROID = window.SorayomiAndroid;
+const MOCK_RASRF = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) && location.hash === '#mock-rasrf';
 const PUBLIC_APP_URL = 'https://tngmshr.github.io/sorayomi/';
 const $ = (id) => document.getElementById(id);
 
@@ -516,6 +517,7 @@ function renderForecast() {
   renderWeatherCat();
   if (!f) {
     $('rainLater').hidden = true;
+    $('rain15').hidden = true;
     $('nowGrid').replaceChildren();
     $('hourChart').hidden = true;
     $('lifeGuide').hidden = true;
@@ -538,13 +540,19 @@ function renderForecast() {
   const comparison = today >= 0 ? compareYesterday(d, today) : '';
 
   const i0 = hourIndexNow(f);
-  const outlook = i0 >= 0 ? rainOutlook(f, i0, rainReferenceTime(f, state.fetchedAt)) : '';
+  const reference = rainReferenceTime(f, state.fetchedAt);
+  const outlook = i0 >= 0 ? rainOutlook(f, i0, reference) : '';
   const [soon, later] = outlook.split(/ (?=その後は)/);
   $('rainSoon').textContent = soon && Date.now() - state.fetchedAt >= STALE_MS ? `取得時点の見通し　${soon}` : soon;
   $('rainLater').textContent = later || '';
   $('rainLater').hidden = !later;
-  const sr = d.sunrise[today]?.slice(11, 16) ?? '-';
-  const ss = d.sunset[today]?.slice(11, 16) ?? '-';
+  const rain15 = fifteenHourRain(h, reference);
+  $('rain15Text').textContent = rain15;
+  $('rain15').hidden = !rain15;
+  const sunrise = d.sunrise?.[today], sunset = d.sunset?.[today];
+  const sr = sunrise?.slice(11, 16) ?? '—';
+  const ss = sunset?.slice(11, 16) ?? '—';
+  const daylight = Math.round((Date.parse(sunset + 'Z') - Date.parse(sunrise + 'Z')) / 60000);
   const cells = [
     ['体感温度', `${r0(c.apparent_temperature)}<small>℃</small>`],
     ['湿度', `${r0(c.relative_humidity_2m)}<small>%</small>`],
@@ -554,6 +562,9 @@ function renderForecast() {
     ['UV指数', r0(d.uv_index_max[today])],
     ['日の出・入り', `<small>${sr}<br>${ss}</small>`],
   ];
+  if (daylight > 0 && daylight < 1440) {
+    cells.push(['昼の長さ', `<small>${Math.floor(daylight / 60)}時間${daylight % 60}分</small>`]);
+  }
   $('nowGrid').innerHTML = `${comparison ? `<p class="now-compare">昨日比　${comparison}</p>` : ''}`
     + cells.map(([k, v]) => `<div class="cell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
   renderHourChart(h, i0);
@@ -636,6 +647,33 @@ function nearRainOutlook(f, near, i0, reference) {
 }
 
 const hourlyWet = (prob, mm) => (prob >= 50 && mm >= 0.1) || mm >= 0.5;
+function fifteenHourRain(hourly, reference) {
+  const hour = 3600000;
+  const now = Date.parse(reference + 'Z');
+  if (!Number.isFinite(now)) return '';
+  const times = new Map(hourly.time.map((time, i) => [Date.parse(time + 'Z'), i]));
+  const wetStarts = [];
+  let known = 0, expected = 0, wasWet = false;
+  for (let start = Math.floor(now / hour) * hour; start < now + 15 * hour; start += hour) {
+    const i = times.get(start + hour);
+    const amount = hourly.precipitation?.[i];
+    const wet = hourlyWet(hourly.precipitation_probability?.[i], amount);
+    expected++;
+    if (Number.isFinite(amount)) known++;
+    if (wet && !wasWet) wetStarts.push(start);
+    wasWet = wet;
+  }
+  if (!known) return '';
+  if (!wetStarts.length) return known === expected ? '雨の心配は小さめ' : '一部の時間帯はデータなし';
+  const labels = wetStarts.slice(0, 2).map((time) => {
+    if (time <= now) return '今の時間帯';
+    const local = new Date(time).toISOString();
+    const day = local.slice(0, 10) === reference.slice(0, 10) ? '' : '明日';
+    return `${day}${local.slice(11, 16)}ごろ`;
+  });
+  return `${labels.join('・')}${wetStarts.length > 2 ? 'など' : ''}に雨の可能性`;
+}
+
 function rainOutlook(f, i0, reference = f.current.time) {
   const near = minutelyRain(f, reference);
   if (near) return nearRainOutlook(f, near, i0, reference);
@@ -1720,19 +1758,24 @@ function evenZoomLayer() {
 }
 
 const NOWCAST = 'https://www.jma.go.jp/bosai/jmatile/data/nowc';
+const RASRF = 'https://www.jma.go.jp/bosai/jmatile/data/rasrf';
+const radarTimestamp = radarForecast.timestamp;
 function nowcastFrames(frames, element) {
   return frames.filter((f) => f.elements?.includes(element))
     .sort((a, b) => a.validtime.localeCompare(b.validtime));
-}
-
-function radarTimestamp(v) {
-  return Date.UTC(+v.slice(0, 4), +v.slice(4, 6) - 1, +v.slice(6, 8), +v.slice(8, 10), +v.slice(10, 12), +v.slice(12, 14));
 }
 
 function radarTimeLabel(v) {
   return new Date(radarTimestamp(v)).toLocaleTimeString('ja-JP', {
     hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo',
   });
+}
+
+function radarRelativeLabel(frame, now) {
+  const minutes = Math.round((radarTimestamp(frame.validtime) - radarTimestamp(now.validtime)) / 60000);
+  if (!minutes) return '今';
+  if (frame.source === 'rasrf') return `+${Math.floor(minutes / 60)}時間${minutes % 60 ? `${minutes % 60}分` : ''}`;
+  return `${minutes > 0 ? '+' : '−'}${Math.abs(minutes)}分`;
 }
 
 function closestThunderFrame(frames, validtime) {
@@ -1750,7 +1793,7 @@ function closestThunderFrame(frames, validtime) {
 
 const radar = {
   map: null, TileLayer: null, layers: {}, frames: [], idx: 0, timer: null, marker: null, loadedAt: 0,
-  refreshTimer: null, loading: false,
+  refreshTimer: null, loading: false, controlsBound: false,
   thunderFrames: [], thunderLayer: null, thunderUrl: '', thunderLoading: false, thunderError: false, thunderLoadedAt: 0,
   init() {
     if (this.map) return;
@@ -1799,12 +1842,16 @@ const radar = {
         button.disabled = false;
       }
     });
-    $('radarSlider').addEventListener('input', (e) => { this.stop(); this.show(Number(e.target.value)); });
-    $('radarPlay').addEventListener('click', () => (this.timer ? this.stop() : this.play()));
     $('radarThunder').addEventListener('change', () => {
       this.showThunder();
       if ($('radarThunder').checked) this.loadThunder();
     });
+  },
+  bindControls() {
+    if (this.controlsBound) return;
+    this.controlsBound = true;
+    $('radarSlider').addEventListener('input', (e) => { this.stop(); this.show(Number(e.target.value)); });
+    $('radarPlay').addEventListener('click', () => (this.timer ? this.stop() : this.play()));
   },
   center(p) {
     if (!this.map) return;
@@ -1842,6 +1889,7 @@ const radar = {
     if (this.loading || (!force && Date.now() - this.loadedAt < RADAR_REFRESH_MS)) return;
     this.loading = true;
     if (!this.frames.length) this.setStatus('雨雲データを読み込んでいます…', 'loading');
+    const forecast = getJSON(`${RASRF}/targetTimes.json`, 7000).catch(() => []);
     try {
       const [past, fut] = await Promise.all([
         getJSON(`${NOWCAST}/targetTimes_N1.json`),
@@ -1850,26 +1898,35 @@ const radar = {
       const pastF = nowcastFrames(past, 'hrpns').slice(-13);
       const latest = pastF.at(-1);
       if (!latest) throw new Error('雨雲データなし');
-      const futF = nowcastFrames(fut, 'hrpns').filter((t) => t.validtime > latest.validtime)
-        .filter((_, i) => i % 2 === 1); // 10分おき
-      const selectedTime = this.idx === this.nowIdx ? null : this.frames[this.idx]?.validtime;
-      Object.values(this.layers).forEach((l) => this.map.removeLayer(l));
-      this.layers = {};
-      this.frames = [...pastF.map((t) => ({ ...t, future: false })), ...futF.map((t) => ({ ...t, future: true }))];
-      this.nowIdx = pastF.length - 1;
-      this.loadedAt = Date.now();
-      const s = $('radarSlider');
-      s.max = String(this.frames.length - 1);
-      s.disabled = false;
-      $('radarPlay').disabled = this.frames.length < 2;
-      const sameTime = this.frames.findIndex((f) => f.validtime === selectedTime);
-      this.show(sameTime < 0 ? this.nowIdx : sameTime);
+      const futF = nowcastFrames(fut, 'hrpns').filter((t) => t.validtime > latest.validtime);
+      const cutoff = futF.at(-1)?.validtime ?? latest.validtime;
+      const hasLongForecast = this.frames.some((frame) => frame.source === 'rasrf');
+      if (!hasLongForecast) this.setFrames(pastF, futF, []);
       this.setStatus('');
+      const rasrf = radarForecast.selectFrames(await forecast, cutoff);
+      if (hasLongForecast || rasrf.length) this.setFrames(pastF, futF, rasrf);
+      this.loadedAt = Date.now();
     } catch (e) {
       this.setStatus(this.frames.length ? '雨雲データを更新できませんでした。前回の内容を表示しています。' : '雨雲データを取得できませんでした。', 'retry');
     } finally {
       this.loading = false;
     }
+  },
+  setFrames(past, future, rasrf) {
+    const selectedTime = this.idx === this.nowIdx ? null : this.frames[this.idx]?.validtime;
+    this.frames = [...past, ...future.map((frame) => ({ ...frame, future: true })), ...rasrf];
+    this.nowIdx = past.length - 1;
+    const slider = $('radarSlider');
+    slider.max = String(this.frames.length - 1);
+    slider.disabled = false;
+    $('radarPlay').disabled = this.frames.length < 2;
+    $('radarBoundary').hidden = rasrf.length === 0;
+    if (rasrf.length) {
+      const boundary = (past.length + future.length - 0.5) / (this.frames.length - 1);
+      $('radarBoundary').style.setProperty('--boundary', boundary);
+    }
+    const sameTime = this.frames.findIndex((f) => f.validtime === selectedTime);
+    this.show(sameTime < 0 ? this.nowIdx : sameTime);
   },
   async loadThunder(force = false) {
     if (this.thunderLoading || (!force && Date.now() - this.thunderLoadedAt < RADAR_REFRESH_MS)) return;
@@ -1894,13 +1951,13 @@ const radar = {
     $('thunderRetry').hidden = !enabled || this.thunderLoading || !this.thunderError;
     $('thunderLegend').hidden = !enabled;
     const rain = this.frames[this.idx];
-    const frame = enabled && rain ? closestThunderFrame(this.thunderFrames, rain.validtime) : null;
+    const frame = enabled && rain && rain.source !== 'rasrf' ? closestThunderFrame(this.thunderFrames, rain.validtime) : null;
     const label = $('thunderTime');
     if (!frame) {
       if (this.thunderLayer) this.thunderLayer.remove();
       this.thunderLayer = null;
       this.thunderUrl = '';
-      label.textContent = !enabled ? '' : this.thunderLoading ? '読み込み中…'
+      label.textContent = !enabled ? '' : rain?.source === 'rasrf' ? 'この時間帯の雷データなし' : this.thunderLoading ? '読み込み中…'
         : this.thunderError ? '雷データを取得できませんでした'
         : rain ? '雷データなし' : '雨雲データを待っています';
       return;
@@ -1913,12 +1970,17 @@ const radar = {
     this.thunderUrl = url;
     label.textContent = `雷 ${radarTimeLabel(frame.validtime)}${frame.validtime > frame.basetime ? ' 予測' : ''}`;
   },
+  layerKey(frame) {
+    return `${frame.source ?? 'nowcast'}:${frame.basetime}:${frame.validtime}`;
+  },
   layer(f) {
-    const key = f.basetime + f.validtime;
+    const key = this.layerKey(f);
     if (!this.layers[key]) {
-      this.layers[key] = new this.TileLayer(`${NOWCAST}/${f.basetime}/none/${f.validtime}/surf/hrpns/{z}/{x}/{y}.png`, {
-        opacity: 0, maxNativeZoom: 10, minNativeZoom: 4, maxZoom: 13, zIndex: 5,
-      }).addTo(this.map);
+      const rasrf = f.source === 'rasrf';
+      const url = `${rasrf ? RASRF : NOWCAST}/${f.basetime}/none/${f.validtime}/surf/${rasrf ? 'rasrf' : 'hrpns'}/{z}/{x}/{y}.png`;
+      const options = { opacity: 0, maxNativeZoom: 10, minNativeZoom: 4, maxZoom: 13, zIndex: 5, keepBuffer: 1 };
+      // 降水短時間予報には奇数ズームのタイルもある。
+      this.layers[key] = (rasrf ? L.tileLayer(url, options) : new this.TileLayer(url, options)).addTo(this.map);
     }
     return this.layers[key];
   },
@@ -1926,32 +1988,73 @@ const radar = {
     if (!this.frames[i]) return;
     this.idx = i;
     const f = this.frames[i];
-    Object.values(this.layers).forEach((l) => l.setOpacity(0));
-    this.layer(f).setOpacity(0.75);
-    const nxt = this.frames[i + 1]; if (nxt) this.layer(nxt); // 先読み
+    if (this.map) {
+      const nearby = this.frames.slice(Math.max(0, i - 1), i + 2);
+      const keep = new Set(nearby.map((frame) => this.layerKey(frame)));
+      for (const [key, layer] of Object.entries(this.layers)) {
+        if (!keep.has(key)) { layer.remove(); delete this.layers[key]; }
+        else layer.setOpacity(0);
+      }
+      this.layer(f).setOpacity(0.75);
+      for (const frame of nearby) this.layer(frame);
+      this.showThunder();
+    } else if (MOCK_RASRF) {
+      $('map').style.setProperty('--mock-rain-position', `${25 + (i * 7) % 57}%`);
+    }
     const tt = radarTimeLabel(f.validtime);
+    const relative = radarRelativeLabel(f, this.frames[this.nowIdx]);
     const el = $('radarTime');
-    el.textContent = i === this.nowIdx ? `${tt} 現在` : f.future ? `${tt} 予測` : tt;
+    el.textContent = `${relative} ${tt}`;
     el.classList.toggle('future', !!f.future);
-    $('radarSlider').value = String(i);
-    this.showThunder();
+    const slider = $('radarSlider');
+    slider.value = String(i);
+    const hourly = f.source === 'rasrf';
+    slider.setAttribute('aria-valuetext', `${relative} ${tt}${hourly ? ' 1時間ごとの予想' : ''}`);
+    $('radarInterval').hidden = !hourly;
+    $('radarUnit').textContent = hourly ? '1時間雨量' : 'mm/h';
   },
   play() {
     if (this.frames.length < 2) return;
     $('radarPlay').textContent = '❚❚'; $('radarPlay').setAttribute('aria-label', '一時停止');
-    if (this.idx >= this.frames.length - 1) this.show(0);
-    this.timer = setInterval(() => {
+    this.scheduleFrame();
+  },
+  scheduleFrame() {
+    const last = this.idx === this.frames.length - 1;
+    const delay = last ? 1800 : this.frames[this.idx].source === 'rasrf' ? 1050 : 400;
+    this.timer = setTimeout(() => {
       this.show((this.idx + 1) % this.frames.length);
-    }, 700);
+      this.scheduleFrame();
+    }, delay);
   },
   stop() {
-    clearInterval(this.timer); this.timer = null;
+    clearTimeout(this.timer); this.timer = null;
     $('radarPlay').textContent = '▶'; $('radarPlay').setAttribute('aria-label', '再生');
   },
 };
 
 /* ---------- 画面切り替え ---------- */
+async function openMockRadar() {
+  radar.bindControls();
+  document.body.classList.add('mock-rasrf');
+  if (radar.frames.length) return;
+  try {
+    const sample = await getJSON('./dev-samples/rasrf-target-times.json');
+    const now = radarTimestamp(sample.nowcastBase);
+    const frame = (minutes) => ({
+      basetime: sample.nowcastBase,
+      validtime: new Date(now + minutes * 60000).toISOString().slice(0, 19).replace(/\D/g, ''),
+    });
+    const past = Array.from({ length: 13 }, (_, i) => frame((i - 12) * 5));
+    const future = Array.from({ length: 12 }, (_, i) => frame((i + 1) * 5));
+    radar.setFrames(past, future, radarForecast.selectFrames(sample.targetTimes, future.at(-1).validtime));
+    radar.setStatus('見本データ・新宿区（地図と降水域は模式表示）');
+  } catch {
+    radar.setStatus('見本データを読み込めませんでした。');
+  }
+}
+
 async function openRadar() {
+  radar.bindControls();
   if (!radar.map) {
     radar.setStatus('地図を読み込んでいます…', 'loading');
     try { await loadLeaflet(); }
@@ -1967,7 +2070,8 @@ async function openRadar() {
 
 function setView(v) {
   $('main').dataset.view = v;
-  state.view = v; store.set('view', v);
+  state.view = v;
+  if (!MOCK_RASRF) store.set('view', v);
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
   document.querySelectorAll('.tabs button').forEach((b) => {
     const active = b.dataset.view === v;
@@ -1976,7 +2080,10 @@ function setView(v) {
     else b.removeAttribute('aria-current');
   });
   $('warnings').style.display = v === 'radar' ? 'none' : '';
-  if (v === 'radar') openRadar();
+  if (v === 'radar') {
+    if (MOCK_RASRF) openMockRadar();
+    else openRadar();
+  }
   else { radar.deactivate(); renderWarnings(); }
   $('radarOptions').open = false;
   window.scrollTo(0, 0);
@@ -2019,10 +2126,11 @@ function syncAndroidPlace() {
   }
 }
 
-const NOTIFICATION_SWITCHES = ['warnings', 'rain', 'morning'];
+const NOTIFICATION_SWITCHES = ['warnings', 'rain', 'morning', 'umbrella'];
 function renderAndroidSettings() {
   const settings = JSON.parse(ANDROID.getWeatherSettings());
-  for (const name of NOTIFICATION_SWITCHES) $(`notify-${name}`).checked = settings[name];
+  for (const name of NOTIFICATION_SWITCHES) $(`notify-${name}`).checked = settings[name] === true;
+  $('umbrellaSetting').hidden = typeof settings.umbrella !== 'boolean';
   $('morningTime').value = settings.morningTime;
   const place = androidDefaultPlace();
   $('androidWeatherPlace').textContent = validCoordinates(place)
@@ -2116,7 +2224,20 @@ window.sorayomiBack = () => {
   return true;
 };
 
+window.sorayomiOpenWidget = (tab, placeId) => {
+  if (!['now', 'week', 'radar'].includes(tab)) return;
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  const place = state.places.find((entry) => entry.id === placeId && !entry.geo);
+  const id = place?.id ?? startupPlaceId();
+  if (id && id !== state.currentId) selectPlace(id);
+  setView(tab);
+};
+
 function boot() {
+  if (MOCK_RASRF) {
+    setView('radar');
+    return;
+  }
   if (!state.places.some((p) => p.id === state.defaultId)) state.defaultId = null;
   restoreLegacyCache();
   $('appVersion').textContent = 'v' + VERSION;

@@ -41,6 +41,8 @@ class MainActivity : ComponentActivity() {
     private var checkingBack = false
     private var askingNotifications = false
     private var notificationPermission: String? = null
+    private var widgetTab: Pair<String, String>? = null
+    private var pageReady = false
     private val weatherState by lazy { WeatherState(applicationContext) }
     private val requestNotificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         askingNotifications = false
@@ -68,6 +70,7 @@ class MainActivity : ComponentActivity() {
         WeatherNotifications.createChannels(this)
         configureWebView()
         applyTheme()
+        readWidgetTab(intent)
         webView.loadUrl(APP_URL)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -121,7 +124,11 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (isAppDocument(Uri.parse(url))) applyTheme()
+                if (isAppDocument(Uri.parse(url))) {
+                    pageReady = true
+                    applyTheme()
+                    openWidgetTab()
+                }
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
@@ -239,7 +246,27 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         applyTheme()
         ViewCompat.requestApplyInsets(root)
-        synchronized(WeatherState.lock) { WeatherWidget.render(this) }
+        synchronized(WeatherState.lock) { AdvancedWidgets.renderAll(this) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readWidgetTab(intent)
+        openWidgetTab()
+    }
+
+    private fun readWidgetTab(intent: Intent) {
+        val tab = intent.getStringExtra(WIDGET_TAB)
+        val place = intent.getStringExtra(WIDGET_PLACE).orEmpty()
+        widgetTab = if (tab != null && tab in setOf("now", "week", "radar") && place.length <= 100) tab to place else null
+    }
+
+    private fun openWidgetTab() {
+        if (!pageReady || !isAppDocument(Uri.parse(webView.url.orEmpty()))) return
+        val (tab, place) = widgetTab ?: return
+        widgetTab = null
+        webView.evaluateJavascript("window.sorayomiOpenWidget?.(${JSONObject.quote(tab)}, ${JSONObject.quote(place)})", null)
     }
 
     private fun applyTheme() {
@@ -292,7 +319,6 @@ class MainActivity : ComponentActivity() {
                 runCatching { WeatherPlace.fromJson(JSONObject(payload)) }.getOrNull() ?: return false
             synchronized(WeatherState.lock) {
                 if (place != weatherState.place) weatherState.savePlace(place)
-                WeatherWidget.render(this@MainActivity)
                 AdvancedWidgets.renderAll(this@MainActivity)
                 WeatherWork.configure(this@MainActivity, refresh = true)
             }
@@ -325,23 +351,22 @@ class MainActivity : ComponentActivity() {
         fun setShowCat(enabled: Boolean) = synchronized(WeatherState.lock) {
             if (weatherState.showCat == enabled) return@synchronized
             weatherState.showCat = enabled
-            WeatherWidget.render(this@MainActivity)
             AdvancedWidgets.renderAll(this@MainActivity)
-            if (enabled && weatherState.place != null && WeatherWidget.hasWidgets(this@MainActivity)) {
-                WeatherWork.enqueueRefresh(this@MainActivity)
-            }
         }
 
         @JavascriptInterface
         fun setWeatherSettings(payload: String): Boolean {
             if (payload.length > 1024) return false
-            val next = runCatching { WeatherSettings.fromJson(JSONObject(payload)) }.getOrNull() ?: return false
+            val json = runCatching { JSONObject(payload) }.getOrNull() ?: return false
+            val settings = runCatching { WeatherSettings.fromJson(json) }.getOrNull() ?: return false
             val enabled = synchronized(WeatherState.lock) {
                 val before = weatherState.settings
+                val next = if (json.has("umbrella")) settings else settings.copy(umbrella = before.umbrella)
                 if (before == next) return true
                 weatherState.saveSettings(next)
                 WeatherWork.configure(this@MainActivity, refresh = next.enabled)
-                (next.warnings && !before.warnings) || (next.rain && !before.rain) || (next.morning && !before.morning)
+                (next.warnings && !before.warnings) || (next.rain && !before.rain) ||
+                    (next.morning && !before.morning) || (next.umbrella && !before.umbrella)
             }
             if (enabled) runOnUiThread {
                 if (!isFinishing && !isDestroyed) requestWeatherNotifications()
@@ -360,8 +385,7 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun refreshWeatherWidget(): String = synchronized(WeatherState.lock) {
             if (AdvancedWidgets.targets(this@MainActivity).isEmpty()) {
-                if (weatherState.place == null) return@synchronized "noPlace"
-                if (!WeatherWidget.hasWidgets(this@MainActivity)) return@synchronized "noWidget"
+                return@synchronized if (AdvancedWidgets.hasWidgets(this@MainActivity)) "noPlace" else "noWidget"
             }
             WeatherWork.enqueueRefresh(this@MainActivity)
             "queued"

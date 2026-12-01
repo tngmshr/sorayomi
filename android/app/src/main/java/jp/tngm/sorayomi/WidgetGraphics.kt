@@ -190,6 +190,46 @@ internal object WidgetGraphics {
         }
     }
 
+    fun rainTimeline(context: Context, options: Bundle, timeline: RainTimeline): Bitmap {
+        val width = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 280) - 14).coerceIn(200, 600)
+        val height = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 74) - 37).coerceIn(29, 90)
+        return bitmap(context, width, height, 90_000) { canvas ->
+            val text = textPaint(context.getColor(R.color.widget_muted), 9f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val wet = context.getColor(R.color.widget_rain_medium)
+            val grid = context.getColor(R.color.widget_grid)
+            val baseline = height - 13f
+            val available = width - 4f
+            val divider = available * 0.39f
+            val maximum = maxOf(1.0, timeline.bars.mapNotNull { it.rate }.maxOrNull() ?: 1.0)
+            fun position(minute: Int): Float = 2f + if (minute <= 120) divider * minute / 120f
+                else divider + (available - divider) * (minute - 120) / 720f
+
+            paint.color = grid
+            canvas.drawLine(2f, baseline, width - 2f, baseline, paint)
+            canvas.drawLine(position(120), 1f, position(120), baseline, paint)
+            for (bar in timeline.bars) {
+                val start = position(bar.start)
+                val end = position(bar.end)
+                val gap = minOf(1f, (end - start) / 5f)
+                val amount = bar.rate
+                if (amount == null) {
+                    paint.color = text.color
+                    canvas.drawLine(start + gap, baseline - 1f, end - gap, baseline - 5f, paint)
+                } else if (amount > 0) {
+                    val barHeight = maxOf(2f, (amount / maximum).toFloat() * (baseline - 2f))
+                    paint.color = wet
+                    canvas.drawRect(start + gap, baseline - barHeight, end - gap, baseline, paint)
+                }
+            }
+            canvas.drawText("今", 2f, height - 2f, text)
+            text.textAlign = Paint.Align.CENTER
+            canvas.drawText("+2時間", position(120), height - 2f, text)
+            text.textAlign = Paint.Align.RIGHT
+            canvas.drawText("+14時間", width - 2f, height - 2f, text)
+        }
+    }
+
     fun weatherLine(cat: WeatherCat?): String = when (cat) {
         WeatherCat.SUNNY -> "晴れ間がありそう"
         WeatherCat.CLOUDY -> "雲が広がりそう"
@@ -211,11 +251,7 @@ internal object WidgetGraphics {
     private fun bitmap(context: Context, width: Int, height: Int, maxPixels: Int, draw: (Canvas) -> Unit): Bitmap {
         val scale = minOf(context.resources.displayMetrics.density, sqrt(maxPixels.toFloat() / (width * height)))
         val image = Bitmap.createBitmap(max(1, (width * scale).toInt()), max(1, (height * scale).toInt()), Bitmap.Config.ARGB_8888)
-        draw(Canvas(image).apply {
-            // テーマ切り替えから次回の更新まで、保存済みの文字と背景の組み合わせを保つ。
-            drawColor(context.getColor(R.color.widget_background))
-            scale(scale, scale)
-        })
+        draw(Canvas(image).apply { scale(scale, scale) })
         return image
     }
 }

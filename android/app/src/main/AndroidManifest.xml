@@ -51,5 +51,17 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_rain_info" />
         </receiver>
+        <receiver android:name=".SmallWeatherWidget" android:exported="false" android:label="@string/widget_small_label">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_small_info" />
+        </receiver>
+        <receiver android:name=".WideWeatherWidget" android:exported="false" android:label="@string/widget_small_wide_label">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_small_wide_info" />
+        </receiver>
+        <receiver android:name=".RainTimelineWidget" android:exported="false" android:label="@string/widget_rain_timeline_label">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_rain_timeline_info" />
+        </receiver>
     </application>
 </manifest>

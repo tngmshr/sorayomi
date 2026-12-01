@@ -181,6 +181,8 @@ main:is([data-view="hourly"], [data-view="week"]) .warnings-quiet > :not(.warn-n
   background: rgba(255,255,255,.14); font-size: .875rem;
 }
 .rain-soon:empty { display: none; }
+.rain-15 { margin: 7px 0 0; font-size: .82rem; }
+.rain-15 strong { margin-inline-end: 5px; }
 .rain-later { margin: 0 0 8px; color: var(--sub); font-size: .85rem; }
 .weather-cat { flex: 0 0 auto; width: clamp(106px, 35%, 132px); text-align: center; }
 .cat-illustration { display: block; width: 100%; height: auto; }
@@ -386,9 +388,20 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
   width: 44px; height: 44px; border-radius: 8px; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 1rem; flex: none;
 }
 .play-btn:disabled { opacity: .5; cursor: default; }
-.radar-ctl input { flex: 1; min-width: 0; min-height: 44px; accent-color: var(--accent); }
+.radar-track { flex: 1; min-width: 0; position: relative; }
+.radar-ctl input { display: block; width: 100%; margin: 0; min-height: 44px; accent-color: var(--accent); }
+.radar-boundary { position: absolute; left: calc(8px + (100% - 16px) * var(--boundary)); top: 27px; height: 9px; border-left: 2px solid var(--accent); pointer-events: none; }
+.radar-reading { flex: 0 0 8.6rem; text-align: right; }
+.radar-reading small { display: block; font-size: .68rem; color: var(--sub); }
+.radar-reading small[hidden] { display: none; }
 .radar-time { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 6em; text-align: right; white-space: nowrap; font-size: .85rem; }
 .radar-time.future { color: var(--accent); }
+.mock-rasrf .radar-options, .mock-rasrf .radar-zoom, .mock-rasrf .tabs, .mock-rasrf header { display: none; }
+.mock-rasrf #map {
+  background: radial-gradient(ellipse 28% 27% at var(--mock-rain-position, 50%) 43%, #218cffbb 23%, #a0d2ffaa 60%, transparent 75%),
+    repeating-linear-gradient(18deg, transparent 0 51px, #8192aa40 52px 54px),
+    repeating-linear-gradient(102deg, transparent 0 64px, #8192aa40 65px 66px), var(--card);
+}
 .legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 10px; font-size: .75rem; color: var(--sub); }
 .legend i { display: inline-block; width: 14px; height: 10px; border: 1px solid var(--line); margin-right: 3px; vertical-align: -1px; }
 .note { font-size: .8rem; color: var(--sub); }

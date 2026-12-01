@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="widget_configure">ウィジェットの設定</string>
+    <string name="widget_warning">警報</string>
+    <string name="widget_small_label">そらよみ 天気（1×1）</string>
+    <string name="widget_small_description">気温・天気・降水確率</string>
+    <string name="widget_small_wide_label">そらよみ 天気（2×1）</string>
+    <string name="widget_small_wide_description">地点名・気温・天気・降水確率</string>
+    <string name="widget_rain_timeline_label">そらよみ 雨の時間帯</string>
+    <string name="widget_rain_timeline_description">これから2時間とその先12時間の降水予報</string>
     <string name="weather_widget_label">そらよみの天気</string>
     <string name="weather_widget_description">既定地点の天気、気温、降水確率</string>
     <string name="widget_four_day_label">そらよみ 4日間</string>

@@ -15,7 +15,7 @@ fun signingProperty(name: String): String = keyProperties.getProperty(name)
 val webAssets = layout.buildDirectory.dir("generated/webassets")
 val copyWebAssets by tasks.registering(Copy::class) {
     from(rootProject.layout.projectDirectory.dir("..")) {
-        include("index.html", "style.css", "cat.js", "app.js", "sw.js", "manifest.webmanifest", "icons/**")
+        include("index.html", "style.css", "cat.js", "radar-forecast.js", "app.js", "sw.js", "manifest.webmanifest", "icons/**")
     }
     into(webAssets.map { it.dir("www") })
 }
@@ -28,8 +28,8 @@ android {
         applicationId = "jp.tngm.sorayomi"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10600
-        versionName = "1.6.0"
+        versionCode = 10700
+        versionName = "1.7.0"
     }
 
     val releaseSigning = if (keyFile.isFile) {
