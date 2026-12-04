@@ -30,44 +30,45 @@ internal fun radarFrames(entries: JSONArray, element: String): List<RadarFrame> 
             LocalDateTime.parse(value, radarTimestamp).toInstant(ZoneOffset.UTC)
         }.getOrNull()
         RadarFrame(base, valid, time(base) ?: return@mapNotNull null, time(valid) ?: return@mapNotNull null,
-            item.optString("member", "none"))
+            item.optString("member", if (element == "rasrf") "" else "none"))
     }
 
 // Web の radar-forecast.js と同じ初期時刻・リードタイムの選び方。
 internal fun selectForecastFrames(frames: List<RadarFrame>, cutoff: Instant): List<RadarFrame> {
-    val eligible = frames.filter { frame ->
-        val lead = frame.validTime.epochSecond - frame.baseTime.epochSecond
-        frame.member == "none" && frame.baseTime <= cutoff && lead % HOUR_SECONDS == 0L && lead / HOUR_SECONDS in 1L..15L
+    val byTime = mutableMapOf<Instant, RadarFrame>()
+    val nearByLead = mutableMapOf<Long, RadarFrame>()
+    val newestFirst = frames.sortedWith(compareByDescending<RadarFrame> { it.baseTime }
+        .thenByDescending { it.member == "immed" })
+    for (frame in newestFirst) {
+        val seconds = frame.validTime.epochSecond - frame.baseTime.epochSecond
+        if (seconds % HOUR_SECONDS != 0L || frame.baseTime > cutoff || frame.validTime <= cutoff) continue
+        val lead = seconds / HOUR_SECONDS
+        val short = lead in 1L..6L && (frame.member == "immed" || frame.member == "none")
+        val long = lead in 7L..15L && frame.member == "none" && frame.baseTime.epochSecond % HOUR_SECONDS == 0L
+        if (short || long) byTime.putIfAbsent(frame.validTime, frame)
+        if (short) nearByLead.putIfAbsent(lead, frame)
     }
-    fun select(group: List<RadarFrame>, first: Long, last: Long, after: Instant): List<RadarFrame> {
-        val base = group.maxOfOrNull { it.baseTime } ?: return emptyList()
-        return group.filter {
-            val lead = it.validTime.epochSecond - base.epochSecond
-            it.validTime > after && lead % HOUR_SECONDS == 0L && lead / HOUR_SECONDS in first..last
-        }.sortedByDescending { it.baseTime }.distinctBy { it.validTime }.sortedBy { it.validTime }
+    val candidates = byTime.values.sortedBy { it.validTime }
+    val near = nearByLead.values.map { it.validTime }.distinct().sorted()
+    val far = candidates.map { it.validTime }.filter { it > (near.lastOrNull() ?: cutoff) }
+    return buildList {
+        var previous = cutoff
+        for (valid in near + far) {
+            while (valid > previous.plusSeconds(HOUR_SECONDS)) {
+                val between = candidates.filter { it.validTime > previous && it.validTime < valid }
+                val bridge = between.findLast { it.validTime <= previous.plusSeconds(HOUR_SECONDS) }
+                    ?: between.firstOrNull() ?: break
+                add(bridge)
+                previous = bridge.validTime
+            }
+            add(byTime.getValue(valid))
+            previous = valid
+        }
     }
-    val short = eligible.filter { it.validTime.epochSecond - it.baseTime.epochSecond <= 6 * HOUR_SECONDS }
-    val long = eligible.filter {
-        it.validTime.epochSecond - it.baseTime.epochSecond >= 7 * HOUR_SECONDS &&
-            it.baseTime.epochSecond % HOUR_SECONDS == 0L
-    }
-    val near = select(short, 2, 6, cutoff)
-    return near + select(long, 7, 15, near.lastOrNull()?.validTime ?: cutoff)
 }
 
-internal fun miniRadarForecast(frames: List<RadarFrame>, observed: Instant, cutoff: Instant): List<RadarFrame> {
-    val regular = selectForecastFrames(frames, cutoff)
-    // 通常版で2コマ揃わない時は、気象庁が同じ一覧で配信する速報版を使う。
-    val immediate = frames.filter {
-        val lead = it.validTime.epochSecond - it.baseTime.epochSecond
-        it.member == "immed" && it.baseTime <= cutoff && it.validTime > cutoff &&
-            lead % HOUR_SECONDS == 0L && lead / HOUR_SECONDS in 1L..6L
-    }
-    val latestBase = immediate.maxOfOrNull { it.baseTime }
-    return closestPanels(regular, observed).ifEmpty {
-        closestPanels(immediate.filter { it.baseTime == latestBase }, observed)
-    }
-}
+internal fun miniRadarForecast(frames: List<RadarFrame>, observed: Instant, cutoff: Instant): List<RadarFrame> =
+    closestPanels(selectForecastFrames(frames, cutoff), observed)
 
 private fun closestPanels(frames: List<RadarFrame>, observed: Instant): List<RadarFrame> {
     // 短時間予報は前1時間の雨量。対象時刻に近い区間を選び、画像には実際の時間帯を表示する。

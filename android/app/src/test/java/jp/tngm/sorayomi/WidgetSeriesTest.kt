@@ -2,6 +2,7 @@ package jp.tngm.sorayomi
 
 import org.json.JSONObject
 import org.json.JSONArray
+import java.io.File
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -209,32 +210,30 @@ object WidgetSeriesTest {
     }
 
     private fun selectsMiniRadarForecastsLikeWeb() {
-        val entries = JSONArray("""
-            [{"basetime":"20261204200000","validtime":"20261204210000","member":"none","elements":["rasrf"]},
-             {"basetime":"20261204203000","validtime":"20261204223000","member":"none","elements":["rasrf"]},
-             {"basetime":"20261204203000","validtime":"20261204233000","member":"none","elements":["rasrf"]},
-             {"basetime":"20261204204000","validtime":"20261204224000","member":"immed","elements":["rasrf"]},
-             {"basetime":"20261204223000","validtime":"20261205003000","member":"none","elements":["rasrf"]},
-             {"basetime":"20261204200000","validtime":"20261205030000","member":"none","elements":["rasrf"]},
-             {"basetime":"20261204203000","validtime":"20261205033000","member":"none","elements":["rasrf"]},
-             {"basetime":"20260230000000","validtime":"20260302000000","member":"none","elements":["rasrf"]}]
-        """.trimIndent())
+        val sample = JSONObject(File("dev-samples/rasrf-target-times.json").readText())
+        val entries = sample.getJSONArray("targetTimes")
         val frames = radarFrames(entries, "rasrf")
-        check(frames.size == 7)
-        val cutoff = Instant.parse("2026-12-04T21:35:00Z")
+        val observed = Instant.parse("2026-12-04T21:00:00Z")
+        val cutoff = observed.plusSeconds(3600)
         val forecast = selectForecastFrames(frames, cutoff)
-        check(forecast.map { it.valid } == listOf("20261204223000", "20261204233000", "20261205030000"))
-        val observed = Instant.parse("2026-12-04T20:40:00Z")
+        check(forecast.size == 13)
+        check(forecast.first().validTime == cutoff.plusSeconds(3600))
+        check(forecast.zipWithNext().all { (a, b) -> b.validTime.epochSecond - a.validTime.epochSecond == 3600L })
+        check(forecast.take(5).all { it.member == "immed" && it.baseTime == observed })
+        check(forecast.drop(5).all { it.member == "none" && it.base == "20261204200000" })
         check(miniRadarForecast(frames, observed, cutoff) == forecast.take(2))
+        check(forecast.take(2).map { it.valid } == listOf("20261204230000", "20261205000000"))
         check(miniRadarForecast(forecast.take(1), observed, cutoff).isEmpty())
-        // 公開一覧に速報版の近距離コマと通常版の遠距離コマだけがある場合。
-        val immediate = radarFrames(JSONArray("""
-            [{"basetime":"20261204204000","validtime":"20261204214000","member":"immed","elements":["rasrf"]},
-             {"basetime":"20261204204000","validtime":"20261204234000","member":"immed","elements":["rasrf"]},
-             {"basetime":"20261204200000","validtime":"20261205030000","member":"none","elements":["rasrf"]}]
-        """.trimIndent()), "rasrf")
-        check(miniRadarForecast(immediate, observed, cutoff).map { it.valid } ==
-            listOf("20261204214000", "20261204234000"))
+
+        val delayedPanels = miniRadarForecast(frames, observed.minusSeconds(300), cutoff.minusSeconds(300))
+        check(delayedPanels.map { it.valid } == listOf("20261204220000", "20261205000000"))
+        check(delayedPanels.all { it.member == "immed" && it.baseTime == observed })
+
+        val partial = forecast[1].copy(base = "20261204211000", valid = "20261205001000",
+            baseTime = observed.plusSeconds(600), validTime = forecast[1].validTime.plusSeconds(600))
+        val withPartial = selectForecastFrames(frames + partial, cutoff)
+        check(withPartial.take(4) == listOf(forecast[0], forecast[1], partial, forecast[2]))
+        check(withPartial.zipWithNext().all { (a, b) -> b.validTime.epochSecond - a.validTime.epochSecond in 1L..3600L })
         check(useMiniRadar(220f, 105f) && !useMiniRadar(219f, 130f) && !useMiniRadar(300f, 70f))
     }
 }

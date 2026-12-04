@@ -14,33 +14,40 @@ const radarForecast = (() => {
   function selectFrames(entries, nowcastEnd) {
     const cutoff = timestamp(nowcastEnd);
     if (!Array.isArray(entries) || !Number.isFinite(cutoff)) return [];
-    const short = [], long = [];
+    const eligible = [];
     for (const frame of entries) {
-      if (frame?.member !== 'none' || !Array.isArray(frame.elements) || !frame.elements.includes('rasrf')) continue;
+      if (!Array.isArray(frame?.elements) || !frame.elements.includes('rasrf')) continue;
       const base = timestamp(frame.basetime), valid = timestamp(frame.validtime);
       const lead = (valid - base) / HOUR;
-      if (!Number.isInteger(lead) || base > cutoff) continue;
-      const entry = { frame, base, valid };
-      if (lead >= 1 && lead <= 6) short.push(entry);
-      if (lead >= 7 && lead <= 15 && base % HOUR === 0) long.push(entry);
+      if (!Number.isInteger(lead) || base > cutoff || valid <= cutoff) continue;
+      const short = lead >= 1 && lead <= 6 && (frame.member === 'immed' || frame.member === 'none');
+      const long = lead >= 7 && lead <= 15 && frame.member === 'none' && base % HOUR === 0;
+      if (short || long) eligible.push({ frame, base, valid, lead });
     }
-
-    function selectRun(group, first, last, after) {
-      if (!group.length) return [];
-      const base = Math.max(...group.map((entry) => entry.base));
-      const byTime = new Map();
-      for (const entry of group) {
-        const lead = (entry.valid - base) / HOUR;
-        if (!Number.isInteger(lead) || lead < first || lead > last || entry.valid <= after) continue;
-        const existing = byTime.get(entry.valid);
-        if (!existing || entry.base > existing.base) byTime.set(entry.valid, entry);
+    eligible.sort((a, b) => b.base - a.base || (b.frame.member === 'immed') - (a.frame.member === 'immed'));
+    const byTime = new Map(), nearByLead = new Map();
+    for (const entry of eligible) {
+      if (!byTime.has(entry.valid)) byTime.set(entry.valid, entry);
+      if (entry.lead <= 6 && !nearByLead.has(entry.lead)) nearByLead.set(entry.lead, entry);
+    }
+    const candidates = [...byTime.values()].sort((a, b) => a.valid - b.valid);
+    const near = [...new Set([...nearByLead.values()].map((entry) => entry.valid))].sort((a, b) => a - b);
+    const far = candidates.filter((entry) => entry.valid > (near.at(-1) ?? cutoff)).map((entry) => entry.valid);
+    const selected = [];
+    let previous = cutoff;
+    for (const valid of [...near, ...far]) {
+      // 発表途中などで1時間を超える間隔は、間に配信済みのコマを挟んでつなぐ。
+      while (valid - previous > HOUR) {
+        const between = candidates.filter((entry) => entry.valid > previous && entry.valid < valid);
+        const bridge = between.filter((entry) => entry.valid <= previous + HOUR).at(-1) ?? between[0];
+        if (!bridge) break;
+        selected.push(bridge);
+        previous = bridge.valid;
       }
-      return [...byTime.values()].sort((a, b) => a.valid - b.valid);
+      selected.push(byTime.get(valid));
+      previous = valid;
     }
-
-    const near = selectRun(short, 2, 6, cutoff);
-    const far = selectRun(long, 7, 15, near.at(-1)?.valid ?? cutoff);
-    return [...near, ...far].map(({ frame }) => ({ ...frame, source: 'rasrf', future: true }));
+    return selected.map(({ frame }) => ({ ...frame, source: 'rasrf', future: true }));
   }
 
   function nowcastFrames(entries, element) {

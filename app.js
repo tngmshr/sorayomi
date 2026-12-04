@@ -2198,13 +2198,15 @@ const radar = {
     if (label.textContent !== text) label.textContent = text;
   },
   layerKey(frame) {
-    return `${frame.source ?? 'nowcast'}:${frame.basetime}:${frame.validtime}`;
+    const source = frame.source === 'rasrf' ? `rasrf:${frame.member}` : 'nowcast';
+    return `${source}:${frame.basetime}:${frame.validtime}`;
   },
   layer(f) {
     const key = this.layerKey(f);
     if (!this.layers[key]) {
       const rasrf = f.source === 'rasrf';
-      const url = `${rasrf ? RASRF : NOWCAST}/${f.basetime}/none/${f.validtime}/surf/${rasrf ? 'rasrf' : 'hrpns'}/{z}/{x}/{y}.png`;
+      const member = rasrf ? f.member : 'none';
+      const url = `${rasrf ? RASRF : NOWCAST}/${f.basetime}/${member}/${f.validtime}/surf/${rasrf ? 'rasrf' : 'hrpns'}/{z}/{x}/{y}.png`;
       const options = { opacity: 0, maxNativeZoom: 10, minNativeZoom: 4, maxZoom: 13, zIndex: 5, keepBuffer: 1 };
       // 降水短時間予報には奇数ズームのタイルもある。
       const layer = rasrf ? L.tileLayer(url, options) : new this.TileLayer(url, options);
