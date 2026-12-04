@@ -1,8 +1,11 @@
 package jp.tngm.sorayomi
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.time.Instant
 import java.time.LocalDateTime
+import java.time.LocalTime
+import java.util.TimeZone
 
 // Android の描画環境や追加依存を使わず、work/check-android.ps1 から JVM 上で検証する。
 object WidgetSeriesTest {
@@ -13,7 +16,12 @@ object WidgetSeriesTest {
         rainUsesQuarterHoursThenThePrecedingHourlySum()
         timelineKeepsQuarterHourAndHourlyCoverageAcrossMidnight()
         forecastParserHandlesNewAndCachedResponses()
-        println("Kotlin: 気温、降水の帯、雨の時間帯の欠測と日付またぎ、旧予報キャッシュを検証")
+        separatesRainShowersAndSnow()
+        usesBeginningOfAccumulationForNotificationsAndProbability()
+        validatesDownloadsAndPreservesMatchingCachedValues()
+        checksNotificationWindowsAndFreshness()
+        selectsMiniRadarForecastsLikeWeb()
+        println("Kotlin: 気温、雨・雪、積算区間、日付またぎ、キャッシュ、通知時間帯、レーダー選択の全10項目に合格")
     }
 
     private fun temperaturesUseTheSameClockForBothDays() {
@@ -69,16 +77,16 @@ object WidgetSeriesTest {
         check(forecast.widgetCurrent() == "13時05分現在：14.6℃")
         check(forecast.widgetDays(now).let { it.size == 4 && it[1].rain.isNaN() && it[3].date.toString() == "2026-12-01" })
         check(forecast.widgetTemperatures(anchor).let { it.past[0]?.temperature == 12.1 && it.future[1]?.temperature == null })
-        check(forecast.widgetRain(anchor).subList(3, 6) == listOf(0.0, 0.4, 1.2))
+        check(forecast.widgetRain(anchor).all { it == null })
         data.getJSONObject("current").remove("time")
         data.getJSONObject("hourly").remove("temperature_2m")
         data.remove("minutely_15")
         val old = NativeForecast(data)
         check(old.widgetCurrent() == null && old.widgetTemperatures(anchor).highest == null)
-        check(old.widgetRain(anchor)[4] == 1.2)
+        check(old.widgetRain(anchor).all { it == null })
         check(old.smallWeather(now).probability == "—")
         check(old.tomorrowUmbrella(now) == null)
-        check(old.tomorrowUmbrella(now.plusSeconds(86400)) == "明日の降水確率は最大80%です。")
+        check(old.tomorrowUmbrella(now.plusSeconds(86400)) == null)
     }
 
     private fun timelineKeepsQuarterHourAndHourlyCoverageAcrossMidnight() {
@@ -87,12 +95,146 @@ object WidgetSeriesTest {
         val quarterHour = mapOf(midnight.minusMinutes(15) to 0.0, midnight to 0.0, midnight.plusMinutes(15) to 0.2)
         val hourly = mapOf(midnight.plusHours(2) to 1.0, midnight.plusHours(3) to 0.0)
         val timeline = rainTimeline(now, quarterHour, hourly, wetNow = false)
-        check(timeline.bars.first() == RainBar(0, 8, 0.0, near = true))
+        check(timeline.bars.first() == RainBar(0, 8, 0.0, near = true, midnight.minusMinutes(30)))
         check(timeline.bars.last().end == 14 * 60)
         check(timeline.bars.zipWithNext().all { (a, b) -> a.end == b.start })
-        check(timeline.bars.first { !it.near } == RainBar(120, 143, 1.0, near = false))
-        check(timeline.summary() == "明日0:00ごろ降り始めそう")
+        check(timeline.bars.first { it.start == 120 } == RainBar(120, 143, 1.0, near = false, midnight.plusHours(1)))
+        check(timeline.summary() == "この先2時間に雨の可能性")
         check(rainTimeline(now, emptyMap(), hourly, wetNow = false).summary() == "明日1時台に雨の可能性")
-        check(rainTimeline(now, emptyMap(), emptyMap(), wetNow = false).summary() == "降水データなし")
+        check(rainTimeline(now, emptyMap(), emptyMap(), wetNow = false).summary() == "雨量データなし")
+    }
+
+    private val sampleTime = Instant.parse("2026-12-01T14:30:00Z")
+
+    private fun response() = JSONObject("""
+        {"timezone":"Asia/Tokyo",
+         "current":{"time":"2026-12-01T23:30","temperature_2m":3,"weather_code":73,"is_day":0,
+            "wind_speed_10m":2,"rain":0,"showers":0,"snowfall":0},
+         "hourly":{"time":["2026-12-01T23:00","2026-12-02T00:00","2026-12-02T01:00"],
+            "temperature_2m":[3,2,1],"weather_code":[73,73,73],"is_day":[0,0,0],
+            "rain":[0,0,0],"showers":[0,0,0],"snowfall":[0,1,3],"precipitation_probability":[99,60,80]},
+         "minutely_15":{"time":["2026-12-01T23:45","2026-12-02T00:00","2026-12-02T00:15"],
+            "rain":[0,0,0],"showers":[0,0,0],"snowfall":[0,0,1]},
+         "daily":{"time":["2026-12-01","2026-12-02"],"weather_code":[73,73],"temperature_2m_max":[5,4],
+            "temperature_2m_min":[0,-1],"precipitation_probability_max":[99,85],"rain_sum":[0,0],"showers_sum":[0,0]}}
+    """.trimIndent())
+
+    private fun separatesRainShowersAndSnow() {
+        val payload = response()
+        val snow = NativeForecast.downloaded(payload)
+        check(snow.rainTimeline(sampleTime).summary() == "この先2時間に雪の可能性")
+        check(snow.rainTimeline(sampleTime).rainNotice() == null)
+        check(snow.tomorrowUmbrella(sampleTime) == null)
+        check(snow.widgetRain(snow.localTime(sampleTime)).filterNotNull().all { it == 0.0 })
+        payload.getJSONObject("minutely_15").getJSONArray("showers").put(2, 0.2)
+        payload.getJSONObject("daily").getJSONArray("showers_sum").put(1, 0.2)
+        val mixed = NativeForecast.downloaded(payload)
+        check(mixed.rainTimeline(sampleTime).summary(3) == "この先3時間に雨・雪の可能性")
+        check(mixed.rainTimeline(sampleTime).rainNotice() == "この先1時間に雨の可能性")
+        check(mixed.tomorrowUmbrella(sampleTime) == "明日は雨の予報です。降水確率は最大85%。")
+        payload.getJSONObject("current").put("rain", 0.1)
+        check(NativeForecast.downloaded(payload).rainTimeline(sampleTime).rainNotice() == null)
+        check(rainAmount(0.25, 0.5) == 0.75 && rainAmount(0.0, null) == null)
+    }
+
+    private fun usesBeginningOfAccumulationForNotificationsAndProbability() {
+        val data = response()
+        val hourly = data.getJSONObject("hourly")
+        hourly.getJSONArray("showers").put(2, 0.3)
+        val minutes = data.getJSONObject("minutely_15")
+        minutes.getJSONArray("showers").put(2, JSONObject.NULL)
+        val forecast = NativeForecast.downloaded(data)
+        val timeline = forecast.rainTimeline(sampleTime)
+        check(timeline.rainNotice() == "明日0時台に雨の可能性")
+        val wet = timeline.bars.first { it.wet }
+        check(wet.intervalStart == LocalDateTime.parse("2026-12-02T00:00"))
+        check(forecast.smallWeather(sampleTime).probability == "60%")
+        val later = Instant.parse("2026-12-01T15:00:00Z")
+        check(forecast.smallWeather(later).probability == "80%")
+        val afterEnd = forecast.rainTimeline(Instant.parse("2026-12-01T16:00:00Z"))
+        check(afterEnd.bars.none { it.wet })
+    }
+
+    private fun validatesDownloadsAndPreservesMatchingCachedValues() {
+        val previous = NativeForecast.downloaded(response())
+        val data = response()
+        val current = data.getJSONObject("current")
+        current.put("temperature_2m", JSONObject.NULL)
+        val hours = data.getJSONObject("hourly")
+        hours.getJSONArray("time").put(0, "2026-12-01T22:00")
+        hours.getJSONArray("temperature_2m").put(0, JSONObject.NULL).put(1, JSONObject.NULL)
+        val forecast = NativeForecast.downloaded(data)
+        val kept = forecast.fillMissingFrom(previous)
+        check(kept.smallWeather(sampleTime).temperature == "3°")
+        val temperatures = kept.data.getJSONObject("hourly").getJSONArray("temperature_2m")
+        check(temperatures.isNull(0) && temperatures.getInt(1) == 2)
+        current.put("time", "2026-12-01T23:45")
+        check(NativeForecast.downloaded(data).fillMissingFrom(previous).smallWeather(sampleTime).temperature == "—")
+        check(runCatching { NativeForecast.downloaded(JSONObject("""{"error":true}""")) }.isFailure)
+        hours.getJSONArray("time").put(2, "不正な時刻")
+        check(runCatching { NativeForecast.downloaded(data) }.isFailure)
+        hours.getJSONArray("time").put(2, "2026-12-02T01:00")
+        hours.put("rain", JSONArray("[0]"))
+        check(runCatching { NativeForecast.downloaded(data) }.isFailure)
+    }
+
+    private fun checksNotificationWindowsAndFreshness() {
+        val original = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
+            fun time(iso: String) = Instant.parse("2026-12-01T${iso}:00Z")
+            check(notificationDate(time("08:59")) == null)
+            check(notificationDate(time("09:00")) == "2026-12-01")
+            check(notificationDate(time("12:00")) == null)
+            check(notificationDate(time("22:00"), LocalTime.of(7, 0)) == "2026-12-02")
+            check(notificationDate(time("15:30"), LocalTime.of(23, 30)) == "2026-12-01")
+            check(notificationDate(time("17:30"), LocalTime.of(23, 30)) == null)
+        } finally {
+            TimeZone.setDefault(original)
+        }
+        val sent = 10_000L
+        val next = sent + 3 * 60 * 60 * 1000
+        val recorded = mapOf(rainSentKey("地点A") to sent)
+        check(!rainCooldownPassed(next - 1, recorded.getValue(rainSentKey("地点A"))))
+        check(rainCooldownPassed(next - 1, recorded[rainSentKey("地点B")] ?: 0))
+        check(rainCooldownPassed(next, sent))
+        check(!isWidgetStale(sent + 7_200_000L, sent) && isWidgetStale(sent + 7_200_001L, sent))
+        check(!isWidgetStale(sent, 0) && isWidgetStale(sent - 1, sent))
+        val recent = sent + 1_799_999L
+        check(!shouldRefreshRadar(recent, sent, force = false, failed = false, hasCache = true))
+        check(shouldRefreshRadar(recent, sent, force = true, failed = false, hasCache = true))
+        check(shouldRefreshRadar(recent, sent, force = false, failed = true, hasCache = true))
+        check(shouldRefreshRadar(recent, sent, force = false, failed = false, hasCache = false))
+        check(shouldRefreshRadar(recent + 1, sent, force = false, failed = false, hasCache = true))
+    }
+
+    private fun selectsMiniRadarForecastsLikeWeb() {
+        val entries = JSONArray("""
+            [{"basetime":"20261204200000","validtime":"20261204210000","member":"none","elements":["rasrf"]},
+             {"basetime":"20261204203000","validtime":"20261204223000","member":"none","elements":["rasrf"]},
+             {"basetime":"20261204203000","validtime":"20261204233000","member":"none","elements":["rasrf"]},
+             {"basetime":"20261204204000","validtime":"20261204224000","member":"immed","elements":["rasrf"]},
+             {"basetime":"20261204223000","validtime":"20261205003000","member":"none","elements":["rasrf"]},
+             {"basetime":"20261204200000","validtime":"20261205030000","member":"none","elements":["rasrf"]},
+             {"basetime":"20261204203000","validtime":"20261205033000","member":"none","elements":["rasrf"]},
+             {"basetime":"20260230000000","validtime":"20260302000000","member":"none","elements":["rasrf"]}]
+        """.trimIndent())
+        val frames = radarFrames(entries, "rasrf")
+        check(frames.size == 7)
+        val cutoff = Instant.parse("2026-12-04T21:35:00Z")
+        val forecast = selectForecastFrames(frames, cutoff)
+        check(forecast.map { it.valid } == listOf("20261204223000", "20261204233000", "20261205030000"))
+        val observed = Instant.parse("2026-12-04T20:40:00Z")
+        check(miniRadarForecast(frames, observed, cutoff) == forecast.take(2))
+        check(miniRadarForecast(forecast.take(1), observed, cutoff).isEmpty())
+        // 公開一覧に速報版の近距離コマと通常版の遠距離コマだけがある場合。
+        val immediate = radarFrames(JSONArray("""
+            [{"basetime":"20261204204000","validtime":"20261204214000","member":"immed","elements":["rasrf"]},
+             {"basetime":"20261204204000","validtime":"20261204234000","member":"immed","elements":["rasrf"]},
+             {"basetime":"20261204200000","validtime":"20261205030000","member":"none","elements":["rasrf"]}]
+        """.trimIndent()), "rasrf")
+        check(miniRadarForecast(immediate, observed, cutoff).map { it.valid } ==
+            listOf("20261204214000", "20261204234000"))
+        check(useMiniRadar(220f, 105f) && !useMiniRadar(219f, 130f) && !useMiniRadar(300f, 70f))
     }
 }

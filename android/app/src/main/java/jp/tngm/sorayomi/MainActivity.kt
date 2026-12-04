@@ -387,7 +387,7 @@ class MainActivity : ComponentActivity() {
             if (AdvancedWidgets.targets(this@MainActivity).isEmpty()) {
                 return@synchronized if (AdvancedWidgets.hasWidgets(this@MainActivity)) "noPlace" else "noWidget"
             }
-            WeatherWork.enqueueRefresh(this@MainActivity)
+            WeatherWork.enqueueRefresh(this@MainActivity, manual = true)
             "queued"
         }
     }
