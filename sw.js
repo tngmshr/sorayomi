@@ -1,5 +1,5 @@
 /* そらよみ サービスワーカー: アプリ本体だけを保存する（予報データは保存しない） */
-const CACHE = 'sorayomi-v1.7.0';
+const CACHE = 'sorayomi-v1.8.0';
 const SHELL = [
   './', './index.html', './style.css', './cat.js', './radar-forecast.js', './app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
@@ -34,8 +34,12 @@ self.addEventListener('fetch', (e) => {
     const copy = res.clone();
     return caches.open(CACHE).then((cache) => cache.put(url.href, copy));
   }).catch(() => {}));
-  e.respondWith(network.catch(async () => {
+  const saved = async () => {
     const cache = await caches.open(CACHE);
-    return await cache.match(url.href) || Response.error();
-  }));
+    return cache.match(url.href);
+  };
+  e.respondWith(network.then(
+    async (response) => response.status >= 500 ? (await saved()) ?? response : response,
+    async () => (await saved()) ?? Response.error(),
+  ));
 });

@@ -93,6 +93,7 @@
   </section>
 
   <section id="view-hourly" class="view" aria-label="1時間ごと">
+    <p id="hourlyAccumulation" class="note" hidden>降水量は表示時刻までの1時間の合計です。</p>
     <div id="hourlyList" class="hourly"></div>
   </section>
 
@@ -133,17 +134,31 @@
         <span><i style="background:#218cff"></i>5</span>
         <span><i style="background:#a0d2ff"></i>1</span>
       </div>
+    </div>
+    <div class="radar-timeline">
       <div class="radar-ctl">
         <button id="radarPlay" class="play-btn" type="button" aria-label="再生" disabled>▶</button>
         <div class="radar-track">
-          <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="時刻" disabled>
+          <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="雨雲画像の時刻" disabled>
+          <span id="radarNowcastBoundary" class="radar-boundary radar-boundary-nowcast" title="ここからナウキャストの予測" aria-hidden="true" hidden></span>
           <span id="radarBoundary" class="radar-boundary" title="ここから降水短時間予報" aria-hidden="true" hidden></span>
+          <div id="radarPhases" class="radar-phases" aria-hidden="true" hidden>
+            <span>実況</span><span id="radarNowcastPhase">予測</span><span id="radarShortPhase">短時間</span>
+          </div>
         </div>
         <div class="radar-reading">
           <output id="radarTime" class="radar-time" aria-live="off">--:--</output>
-          <small id="radarInterval" hidden>1時間ごとの予想</small>
+          <small><span id="radarMode"></span><span id="radarInterval" class="visually-hidden" hidden>、1時間ごとの予報</span></small>
         </div>
       </div>
+      <div id="radarJumps" class="radar-jumps" role="group" aria-label="最新の実況を基準に時刻を移動">
+        <button id="radarLatest" type="button" data-hours="0" disabled>いま</button>
+        <button type="button" data-hours="1" aria-label="約1時間先" disabled>+1時間</button>
+        <button type="button" data-hours="3" aria-label="約3時間先" disabled>+3時間</button>
+        <button type="button" data-hours="6" aria-label="約6時間先" disabled>+6時間</button>
+        <button type="button" data-hours="12" aria-label="約12時間先" disabled>+12時間</button>
+      </div>
+      <p id="radarJumpStatus" class="visually-hidden" role="status"></p>
     </div>
     <div class="source-feedback">
       <span id="radarStatus" role="status" hidden></span>
@@ -154,9 +169,10 @@
 
   <footer class="credits">
     <details>
-      <summary>アプリについて <span id="appVersion" class="version">v1.7.0</span></summary>
-      <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図: <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>・<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>（予備は国土地理院）／ 地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
-      <p>登録不要・広告なし。地点は この端末の中だけに保存されます。防災の判断は必ず気象庁・自治体の発表で確認してください。</p>
+      <summary>アプリについて <span id="appVersion" class="version">v1.8.0</span></summary>
+      <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図: <a href="https://tile.openstreetmap.jp/" target="_blank" rel="noopener">OSM Japan</a>・<a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>・<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>（予備は国土地理院）／ 地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
+      <p>各提供元のデータをそらよみで編集・加工し、見通しの要約や地図の重ね合わせなどに使っています。防災の判断は気象庁・自治体の発表で確認してください。</p>
+      <p>地点の登録情報は端末内に保存します。取得時は地点の座標を Open-Meteo と国土地理院に送信します。地図や雨雲画像の取得時は表示範囲のタイル番号を OSM Japan・国土地理院・気象庁の該当する配信先に送信します。</p>
       <p><button id="shareBtn" class="link-btn" aria-label="このアプリのリンクを共有">このアプリを人に教える</button></p>
     </details>
   </footer>

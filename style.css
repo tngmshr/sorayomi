@@ -345,7 +345,7 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .week-stats dt { color: var(--sub); font-size: .75rem; }
 .week-stats dd { margin: 0; font-size: .86rem; font-weight: 700; white-space: nowrap; }
 
-.map, .map.leaflet-container { height: clamp(320px, 67vh, 580px); border-radius: 16px; overflow: hidden; background: #e9edf0; z-index: 0; }
+.map, .map.leaflet-container { height: clamp(270px, 55vh, 580px); border-radius: 16px; overflow: hidden; background: #e9edf0; z-index: 0; }
 .map .radar-base { filter: saturate(.85); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .map .radar-base { filter: invert(1) hue-rotate(180deg) brightness(.85) saturate(.6); } }
 :root[data-theme="dark"] .map .radar-base { filter: invert(1) hue-rotate(180deg) brightness(.85) saturate(.6); }
@@ -353,7 +353,7 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .map.leaflet-container .leaflet-control-attribution a { color: var(--sub); }
 .radar-map { position: relative; isolation: isolate; }
 .radar-skeleton { position: absolute; inset: 0; align-content: center; padding: 0 18%; pointer-events: none; }
-.radar-options summary, .radar-options-panel, .radar-zoom, .radar-key, .radar-ctl {
+.radar-options summary, .radar-options-panel, .radar-zoom, .radar-key {
   background: var(--card); color: var(--text); border: 1px solid var(--line);
   box-shadow: 0 2px 8px #10223d20; border-radius: 11px;
 }
@@ -380,22 +380,29 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .radar-key > span:not(.radar-unit) { display: flex; align-items: center; gap: 4px; }
 .radar-key i { width: 9px; height: 13px; }
 .radar-unit { margin-bottom: 2px; color: var(--sub); }
-.radar-ctl {
-  position: absolute; right: 10px; bottom: 24px; left: 10px;
-  display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 3px;
-}
+.radar-timeline { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-top: 6px; padding: 3px 5px; }
+.radar-ctl { display: flex; align-items: center; gap: 7px; padding: 0 3px; }
 .play-btn {
   width: 44px; height: 44px; border-radius: 8px; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 1rem; flex: none;
 }
 .play-btn:disabled { opacity: .5; cursor: default; }
 .radar-track { flex: 1; min-width: 0; position: relative; }
 .radar-ctl input { display: block; width: 100%; margin: 0; min-height: 44px; accent-color: var(--accent); }
-.radar-boundary { position: absolute; left: calc(8px + (100% - 16px) * var(--boundary)); top: 27px; height: 9px; border-left: 2px solid var(--accent); pointer-events: none; }
-.radar-reading { flex: 0 0 8.6rem; text-align: right; }
+.radar-boundary { position: absolute; left: calc(8px + (100% - 16px) * var(--boundary)); top: 27px; height: 9px; border-left: 3px solid var(--accent); pointer-events: none; }
+.radar-boundary-nowcast { border-left: 2px dashed var(--sub); }
+.radar-phases { display: grid; grid-template-columns: var(--phases, 1fr 1fr 1fr); margin: -9px 8px 1px; color: var(--sub); font-size: .64rem; text-align: center; white-space: nowrap; pointer-events: none; }
+@media (max-width: 340px) { .radar-phases { display: none; } }
+.radar-reading { flex: 0 0 7.3rem; text-align: right; }
 .radar-reading small { display: block; font-size: .68rem; color: var(--sub); }
 .radar-reading small[hidden] { display: none; }
 .radar-time { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 6em; text-align: right; white-space: nowrap; font-size: .85rem; }
 .radar-time.future { color: var(--accent); }
+.radar-jumps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; }
+.radar-jumps button {
+  min-width: 0; min-height: 44px; padding: 0 2px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); font-size: .76rem; white-space: nowrap;
+}
+.radar-jumps button:disabled { opacity: .5; cursor: default; }
 .mock-rasrf .radar-options, .mock-rasrf .radar-zoom, .mock-rasrf .tabs, .mock-rasrf header { display: none; }
 .mock-rasrf #map {
   background: radial-gradient(ellipse 28% 27% at var(--mock-rain-position, 50%) 43%, #218cffbb 23%, #a0d2ffaa 60%, transparent 75%),

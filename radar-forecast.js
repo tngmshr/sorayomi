@@ -2,6 +2,7 @@
 
 const radarForecast = (() => {
   const HOUR = 3600000;
+  const MINUTE = 60000;
 
   function timestamp(value) {
     if (typeof value !== 'string' || !/^\d{14}$/.test(value)) return NaN;
@@ -42,7 +43,42 @@ const radarForecast = (() => {
     return [...near, ...far].map(({ frame }) => ({ ...frame, source: 'rasrf', future: true }));
   }
 
-  return { timestamp, selectFrames };
+  function nowcastFrames(entries, element) {
+    const byTime = new Map();
+    for (const frame of Array.isArray(entries) ? entries : []) {
+      if (!Array.isArray(frame?.elements) || !frame.elements.includes(element) ||
+          !Number.isFinite(timestamp(frame.basetime)) || !Number.isFinite(timestamp(frame.validtime))) continue;
+      const existing = byTime.get(frame.validtime);
+      if (!existing || frame.basetime > existing.basetime) byTime.set(frame.validtime, frame);
+    }
+    return [...byTime.values()].sort((a, b) => a.validtime.localeCompare(b.validtime));
+  }
+
+  function recentObservations(entries) {
+    const frames = nowcastFrames(entries, 'hrpns');
+    const latest = timestamp(frames.at(-1)?.validtime);
+    return frames.filter((frame) => timestamp(frame.validtime) >= latest - HOUR);
+  }
+
+  function closestFrameIndex(frames, target, tolerance = Infinity) {
+    if (!Number.isFinite(target)) return -1;
+    let index = -1, distance = Infinity;
+    for (let i = 0; i < frames.length; i++) {
+      const delta = Math.abs(timestamp(frames[i].validtime) - target);
+      if (delta <= tolerance && (delta < distance || (delta === distance && frames[i].basetime > frames[index]?.basetime))) {
+        index = i;
+        distance = delta;
+      }
+    }
+    return index;
+  }
+
+  function isRecentObservation(frame, now = Date.now()) {
+    const age = now - timestamp(frame?.validtime);
+    return age >= 0 && age <= 15 * MINUTE;
+  }
+
+  return { timestamp, selectFrames, nowcastFrames, recentObservations, closestFrameIndex, isRecentObservation };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = radarForecast;
