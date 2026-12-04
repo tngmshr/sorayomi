@@ -1,9 +1,7 @@
 package jp.tngm.sorayomi
 
 import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-import java.util.Locale
 
 internal data class WidgetHour(val temperature: Double?, val code: Int, val daylight: Boolean)
 
@@ -34,30 +32,65 @@ internal fun rainBand(
     // 積算値は時刻で終わる区間の量。描画用にすべて mm/h に換算する。
     return (-3L..12L).map { offset ->
         val end = anchor.plusMinutes(offset * 15)
-        val hourlyEnd = end.plusMinutes(59).truncatedTo(ChronoUnit.HOURS)
-        quarterHour[end]?.takeIf { it.isFinite() && it >= 0 }?.times(4)
-            ?: hourly[hourlyEnd]?.takeIf { it.isFinite() && it >= 0 }
+        validAmount(quarterHour[end])?.times(4)
+            ?: validAmount(hourly[periodEnd(end.minusMinutes(1), 60)])
     }
 }
 
-internal data class RainBar(val start: Int, val end: Int, val rate: Double?, val near: Boolean)
+internal fun validAmount(value: Double?) = value?.takeIf { it.isFinite() && it >= 0 }
 
-internal data class RainTimeline(val now: LocalDateTime, val bars: List<RainBar>, val wetNow: Boolean) {
+internal fun rainAmount(rain: Double?, showers: Double?): Double? {
+    val steady = validAmount(rain) ?: return null
+    val brief = validAmount(showers) ?: return null
+    return validAmount(steady + brief)
+}
+
+// Open-Meteo の積算値の時刻は区間の終端。区間は始端を含み、終端を含まない。
+internal fun periodStart(end: LocalDateTime, minutes: Long) = end.minusMinutes(minutes)
+
+private fun periodEnd(time: LocalDateTime, minutes: Long) =
+    time.truncatedTo(ChronoUnit.HOURS).plusMinutes((time.minute / minutes + 1) * minutes)
+
+internal data class RainBar(
+    val start: Int, val end: Int, val rate: Double?, val near: Boolean,
+    val intervalStart: LocalDateTime? = null,
+) {
+    val wet get() = rate != null && rate >= if (near) 0.4 else 0.1
+}
+
+internal data class RainTimeline(
+    val now: LocalDateTime, val bars: List<RainBar>, val wetNow: Boolean,
+    val snow: List<RainBar> = emptyList(), val snowNow: Boolean = false,
+    val currentRainKnown: Boolean = true,
+) {
+    fun rainNotice(): String? {
+        if (wetNow || !currentRainKnown) return null
+        val first = bars.firstOrNull { it.start < 60 && it.wet } ?: return null
+        return periodMessage(first, "雨", 1)
+    }
+
     fun summary(hours: Int = 14): String {
         val period = bars.takeWhile { it.start < hours * 60 }
-        if (period.none { it.rate != null }) return "降水データなし"
-        val wet = period.indexOfFirst { it.rate != null && it.rate >= if (it.near) 0.4 else 0.1 }
+        val firstRain = period.firstOrNull { it.wet }
+        val firstSnow = snow.firstOrNull { it.start < hours * 60 && (it.rate ?: 0.0) > 0 }
+        if ((wetNow || firstRain != null) && (snowNow || firstSnow != null)) return "この先${hours}時間に雨・雪の可能性"
         if (wetNow) return "いま雨の予報"
-        if (wet < 0) return if (period.any { it.rate == null }) "一部の時間帯は降水データなし"
-            else "この先${hours}時間は雨の心配は小さめ"
-        val bar = period[wet]
-        if (bar.start == 0) return "まもなく雨の可能性"
-        val time = now.plusMinutes(bar.start.toLong())
-        val clock = time.format(DateTimeFormatter.ofPattern("H:mm", Locale.JAPAN))
-        val date = if (time.toLocalDate() > now.toLocalDate()) "明日" else ""
-        if (!bar.near) return "$date${time.hour}時台に雨の可能性"
-        val message = if (period.take(wet).all { it.rate != null }) "ごろ降り始めそう" else "ごろに雨の可能性"
-        return "$date$clock$message"
+        if (snowNow) return "いま雪の予報"
+        if (firstRain != null) return periodMessage(firstRain, "雨", hours)
+        if (firstSnow != null) return periodMessage(firstSnow, "雪", hours)
+        if (period.none { it.rate != null }) return "雨量データなし"
+        if (period.any { it.rate == null }) return "一部の時間帯は雨量データなし"
+        return "この先${hours}時間は雨の心配は小さめ"
+    }
+
+    private fun periodMessage(bar: RainBar, kind: String, hours: Int): String {
+        val start = bar.intervalStart
+        if (bar.near || start == null || start < now) {
+            val window = if (bar.near) minOf(2, hours) else hours
+            return "この先${window}時間に${kind}の可能性"
+        }
+        val date = if (start.toLocalDate() > now.toLocalDate()) "明日" else ""
+        return "$date${start.hour}時台に${kind}の可能性"
     }
 }
 
@@ -70,24 +103,25 @@ internal fun rainTimeline(
     val now = reference.truncatedTo(ChronoUnit.MINUTES)
     val nearEnd = now.plusHours(2)
     val end = nearEnd.plusHours(12)
-    val anchor = now.withMinute(now.minute / 15 * 15)
     val bars = buildList {
-        fun addPeriod(start: LocalDateTime, finish: LocalDateTime, amount: Double?, near: Boolean) {
-            val a = ChronoUnit.MINUTES.between(now, start).toInt()
+        fun addPeriod(intervalEnd: LocalDateTime, minutes: Long, from: LocalDateTime, finish: LocalDateTime, amount: Double?) {
+            val start = periodStart(intervalEnd, minutes)
+            val a = ChronoUnit.MINUTES.between(now, maxOf(from, start)).toInt()
             val b = ChronoUnit.MINUTES.between(now, finish).toInt()
-            add(RainBar(a, b, amount?.takeIf { it.isFinite() && it >= 0 }?.times(if (near) 4 else 1), near))
+            add(RainBar(a, b, validAmount(amount)?.times(60.0 / minutes), minutes == 15L, start))
         }
-        var mark = anchor
-        while (mark < nearEnd) {
-            val next = mark.plusMinutes(15)
-            addPeriod(maxOf(now, mark), minOf(nearEnd, next), quarterHour[next], near = true)
-            mark = next
-        }
-        mark = nearEnd.truncatedTo(ChronoUnit.HOURS)
-        while (mark < end) {
-            val next = mark.plusHours(1)
-            addPeriod(maxOf(nearEnd, mark), minOf(end, next), hourly[next], near = false)
-            mark = next
+        var cursor = now
+        while (cursor < end) {
+            val quarterEnd = periodEnd(cursor, 15)
+            val hourEnd = periodEnd(cursor, 60)
+            val quarter = validAmount(quarterHour[quarterEnd]).takeIf { cursor < nearEnd }
+            val useQuarter = quarter != null
+            val hour = validAmount(hourly[hourEnd])
+            // 欠測の15分値は時間別で補う。次の15分値は引き続き優先する。
+            val finish = minOf(end, if (cursor < nearEnd) minOf(nearEnd, quarterEnd) else hourEnd)
+            if (useQuarter) addPeriod(quarterEnd, 15, cursor, finish, quarter)
+            else addPeriod(hourEnd, 60, cursor, finish, hour)
+            cursor = finish
         }
     }
     return RainTimeline(now, bars, wetNow)

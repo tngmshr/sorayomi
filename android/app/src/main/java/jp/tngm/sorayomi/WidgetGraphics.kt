@@ -1,6 +1,5 @@
 package jp.tngm.sorayomi
 
-import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -8,7 +7,6 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
-import android.os.Bundle
 import android.util.SizeF
 import java.util.Locale
 import kotlin.math.ceil
@@ -37,8 +35,8 @@ internal fun widgetIcon(code: Int, daylight: Boolean = true): WidgetIcon = when 
 internal object WidgetGraphics {
     fun temperature(context: Context, size: SizeF, series: TemperatureSeries): Bitmap {
         val width = (size.width - 16).roundToInt().coerceAtLeast(128)
-        val height = (size.height - 40).roundToInt().coerceAtLeast(52)
-        return bitmap(context, width, height, 190_000) { canvas ->
+        val height = (size.height - 40).roundToInt().coerceAtLeast(36)
+        return bitmap(context, width, height, 48_000) { canvas ->
             val muted = context.getColor(R.color.widget_muted)
             val accent = context.getColor(R.color.widget_border)
             val text = textPaint(muted, 9f)
@@ -51,7 +49,9 @@ internal object WidgetGraphics {
             val bottomValue = floor((values.minOrNull() ?: 0.0) - 1)
             val topValue = ceil((values.maxOrNull() ?: 0.0) + 1)
             val top = 5f
-            val bottom = height - 36f
+            val showIcons = height >= 68
+            val showLegend = height >= 82 && width >= 175
+            val bottom = height - (if (showIcons) 26f else 13f) - (if (showLegend) 12f else 0f)
             val left = 14f
             val right = width - 37f
             fun x(index: Int) = left + (right - left) * index / 24f
@@ -112,10 +112,12 @@ internal object WidgetGraphics {
             text.color = muted
             text.textAlign = Paint.Align.CENTER
             val iconSize = minOf(14, (width - 51) / 9)
-            for (index in 0..24 step 3) {
+            val step = if (width >= 235) 3 else 6
+            for (index in 0..24 step step) {
                 val sample = series.future[index]
                 val middle = x(index)
                 canvas.drawText("${series.start.plusHours(index.toLong()).hour}時", middle, bottom + 10f, text)
+                if (!showIcons) continue
                 val icon = widgetIcon(sample?.code ?: -1, sample?.daylight ?: true)
                 context.getDrawable(icon.image)?.apply {
                     val x = middle.roundToInt() - iconSize / 2
@@ -125,6 +127,7 @@ internal object WidgetGraphics {
                 }
             }
 
+            if (!showLegend) return@bitmap
             text.textAlign = Paint.Align.LEFT
             val legend = listOf("今後24時間" to accent, "過去24時間" to muted)
             val legendWidth = legend.sumOf { (text.measureText(it.first) + 30).toDouble() }.toFloat() - 8
@@ -141,10 +144,9 @@ internal object WidgetGraphics {
         }
     }
 
-    fun rain(context: Context, options: Bundle, period: List<Double?>, hasMap: Boolean): Bitmap {
-        val widgetWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 290)
+    fun rain(context: Context, widgetWidth: Int, period: List<Double?>, hasMap: Boolean): Bitmap {
         val width = (if (hasMap) (widgetWidth - 15) / 2 - 6 else widgetWidth - 16).coerceIn(90, 640)
-        return bitmap(context, width, 47, 65_000) { canvas ->
+        return bitmap(context, width, 47, 32_000) { canvas ->
             val text = textPaint(context.getColor(R.color.widget_muted), 9f)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             val names = listOf("−1h", "現在", "+1h", "+2h", "+3h")
@@ -155,11 +157,11 @@ internal object WidgetGraphics {
             val cell = span / period.size
             val anyWet = period.any { it != null && it >= 0.1 }
             val caption = when {
-                period.all { it == null } -> "降水データなし"
-                anyWet && period.any { it == null } -> "降水量（一部欠測）"
-                anyWet -> "降水量（濃いほど強い）"
+                period.all { it == null } -> "雨量データなし"
+                anyWet && period.any { it == null } -> "雨量（一部欠測）"
+                anyWet -> "雨量（濃いほど強い）"
                 period.any { it == null } -> "一部の時間帯は欠測"
-                else -> "降水なし"
+                else -> "雨なし"
             }
             canvas.drawText(caption, left, 9f, text)
             period.forEachIndexed { index, intensity ->
@@ -194,7 +196,7 @@ internal object WidgetGraphics {
     fun rainTimeline(context: Context, chartWidth: Int, chartHeight: Int, timeline: RainTimeline): Bitmap {
         val width = chartWidth.coerceAtLeast(128)
         val height = chartHeight.coerceAtLeast(19)
-        return bitmap(context, width, height, 140_000) { canvas ->
+        return bitmap(context, width, height, 48_000) { canvas ->
             val text = textPaint(context.getColor(R.color.widget_muted), 9f)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             val wet = context.getColor(R.color.widget_rain_medium)

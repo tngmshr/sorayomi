@@ -76,13 +76,19 @@ internal class WeatherState(context: Context) {
         return warning && now - updated in 0..TimeUnit.HOURS.toMillis(1)
     }
 
-    fun saveWidgetWarning(place: WeatherPlace, requested: Long, warning: Boolean): Boolean {
+    fun widgetWarningFailed(place: WeatherPlace): Boolean =
+        place.warningArea?.let { prefs.getBoolean("widgetWarning:$it:failed", false) } == true
+
+    fun recordWidgetWarning(place: WeatherPlace, requested: Long, warning: Boolean?): Boolean {
         val area = place.warningArea ?: return false
         val key = "widgetWarning:$area"
-        if (requested < prefs.getLong("$key:at", 0L)) return false
+        if (requested < maxOf(prefs.getLong("$key:at", 0L), prefs.getLong("$key:attemptAt", 0L))) return false
         val previous = widgetHasWarning(place)
-        prefs.edit().putLong("$key:at", requested).putBoolean(key, warning).apply()
-        return previous != warning
+        val failed = widgetWarningFailed(place)
+        val edit = prefs.edit().putLong("$key:attemptAt", requested).putBoolean("$key:failed", warning == null)
+        if (warning != null) edit.putLong("$key:at", requested).putBoolean(key, warning)
+        edit.apply()
+        return failed != (warning == null) || previous != widgetHasWarning(place)
     }
 
     fun savePlace(place: WeatherPlace?) {
