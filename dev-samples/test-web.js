@@ -16,11 +16,12 @@ const tokyo = { id: 'tokyo-station', name: '東京駅', lat: 35.68124, lon: 139.
 const local = (time) => new Date(time).toISOString().slice(0, 16);
 const stamp = (time) => new Date(time).toISOString().slice(0, 19).replace(/\D/g, '');
 
-function loadApp() {
+function loadApp(window = {}) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
-      hidden: false, classList: { remove() {} }, replaceChildren() {}, setAttribute() {}, querySelector: () => null,
+      hidden: false, classList: { remove() {} }, replaceChildren() {}, setAttribute() {},
+      querySelector: () => null, querySelectorAll: () => [],
     });
     return elements.get(id);
   };
@@ -29,14 +30,21 @@ function loadApp() {
     static now() { return now; }
   }
   const navigator = { onLine: true };
+  const document = { visibilityState: 'visible', getElementById: element };
+  const localStorage = new Map();
+  let expiry;
   const context = vm.createContext({
-    URLSearchParams, Date: Clock, navigator, radarForecast, tokyo,
-    window: {}, location: { hostname: '', hash: '' }, document: { getElementById: element },
+    URLSearchParams, Date: Clock, navigator, radarForecast, tokyo: { ...tokyo },
+    window, location: { hostname: '', hash: '' }, document,
+    localStorage: { getItem: (key) => localStorage.get(key), setItem: (key, value) => localStorage.set(key, value) },
+    setTimeout: (callback, ms) => { expiry = { callback, ms }; return 1; },
+    clearTimeout: () => { expiry = null; },
   });
   // 起動だけを省き、製品の関数をそのまま実行する。
   assert.match(app, /\nboot\(\);\s*$/);
   vm.runInContext(app.replace(/\nboot\(\);\s*$/, ''), context, { filename: 'app.js' });
-  return { context, element, navigator, setNow: (time) => { now = time; }, run: (code) => vm.runInContext(code, context) };
+  return { context, element, navigator, document, localStorage, getExpiry: () => expiry,
+    setNow: (time) => { now = time; }, run: (code) => vm.runInContext(code, context) };
 }
 
 function forecastFixture() {
@@ -83,6 +91,8 @@ test('15分値は2時間の目安。にわか雨と雪を分け、欠測は時�
   assert.equal(run('precipitationWeatherCode({weather_code: 61, rain: 0, showers: 0, snowfall: 0.4})'), 73);
 
   f.minutely_15.snowfall[0] = null;
+  assert.match(run(`rainOutlook(f, '${reference}').message`), /2時間のうちに雪/);
+  f.minutely_15.snowfall[2] = 0;
   assert.equal(run(`minutelyRain(f, '${reference}')`), null);
   assert.match(run(`rainOutlook(f, '${reference}').message`), /12時ごろから雪/);
   f.minutely_15.snowfall[0] = 0;
@@ -140,7 +150,11 @@ test('鮮度の30分境界、保存済み予報で日付をまたぐ再描画、
 });
 
 test('分割区域は旧版の保存値を再確認し、警報欄に区域を絞れない旨を表示', async () => {
-  const { context, element, run } = loadApp();
+  const defaults = [], places = [];
+  const { context, element, localStorage, run } = loadApp({ SorayomiAndroid: {
+    setDefaultPlace(payload) { defaults.push(JSON.parse(payload)); return true; },
+    setPlaces(payload) { places.push(JSON.parse(payload)); return true; },
+  } });
   context.class20s = {
     '1310400': { name: '新宿区', parent: '130010' },
     '1310101': { name: '試験区域1', parent: '130010' },
@@ -152,6 +166,14 @@ test('分割区域は旧版の保存値を再確認し、警報欄に区域を�
     state.places = [tokyo];
     tokyo.jma = { code: '1310101', office: '130000' };
     tokyo.jmaFor = locationKey(tokyo);
+    state.cacheById[tokyo.id] = { key: locationKey(tokyo), warnings: { area: tokyo.jma } };
+    savePlaces();
+    getJSON = async () => { throw new Error('通信失敗'); };
+  `);
+  await run("refreshSources(tokyo, ['warnings'], true)");
+  assert.equal(defaults.at(-1).code, '1310101');
+  assert.equal(JSON.parse(localStorage.get('sorayomi:places'))[0].jma.code, '1310101');
+  run(`
     getJSON = async (url) => {
       if (url.includes('LonLatToAddress')) return { results: { muniCd: '13101' } };
       if (url.endsWith('area.json')) return {
@@ -164,6 +186,242 @@ test('分割区域は旧版の保存値を再確認し、警報欄に区域を�
   assert.match(element('warnings').innerHTML, /警報区域を一つに絞れません/);
   assert.doesNotMatch(element('warnings').innerHTML, /試験区域|発表なし|対象外/);
   assert.equal(run('state.warnings.ambiguous'), true);
+  const [saved] = JSON.parse(localStorage.get('sorayomi:places'));
+  assert.equal(saved.jma, undefined);
+  assert.equal(saved.jmaFor, undefined);
+  assert.equal(defaults.at(-1).code, undefined);
+  assert.equal(places.at(-1)[0].code, undefined);
+  assert.equal(JSON.parse(localStorage.get('sorayomi:cacheById'))[tokyo.id].warnings, undefined);
+  assert.equal(run('verifiedJmaAreas.get(tokyo).area.class10'), '130010');
+});
+
+test('府県予報と降水確率は十勝・奄美を選び、週間信頼度は確認できた広域を使う', async () => {
+  const { context, run, element } = loadApp();
+  const make = (short, weekly) => [
+    {
+      reportDatetime: '2026-12-05T05:00:00+09:00',
+      timeSeries: [
+        { timeDefines: ['2026-12-05T05:00:00+09:00'], areas: short.map(([code, name, text]) => ({ area: { code, name }, weathers: [text] })) },
+        { timeDefines: ['2026-12-05T06:00:00+09:00'], areas: short.map(([code, name, , pop]) => ({ area: { code, name }, pops: [pop] })) },
+      ],
+    },
+    { timeSeries: [{ timeDefines: ['2026-12-07T00:00:00+09:00'],
+      areas: weekly.map(([code, name, grade]) => ({ area: { code, name }, reliabilities: [grade] })) }] },
+  ];
+  context.jmaFiles = {
+    '014100': make([['014020', '釧路地方', '晴れ', '0'], ['014010', '根室地方', '雨', '70'], ['014030', '十勝地方', '雪', '60']],
+      [['014000', '釧路・根室・十勝地方', 'B']]),
+    '460100': make([['460010', '薩摩地方', '雨', '70'], ['460020', '大隅地方', '曇り', '30'],
+      ['460030', '種子島・屋久島地方', '雨', '80'], ['460040', '奄美地方', '晴れ', '0']],
+    [['460100', '鹿児島県（奄美地方除く）', 'C'], ['460040', '奄美地方', 'A']]),
+  };
+  const requests = [];
+  context.fetchFixture = async (url) => {
+    requests.push(url);
+    if (url.includes('/warning/data/r8/')) return [];
+    if (url.includes('/overview_forecast/')) return { text: '見本の概況。' };
+    return context.jmaFiles[url.match(/(\d+)\.json$/)[1]];
+  };
+  run('getJSON = fetchFixture');
+  for (const [office, file, name, text, pop, grade] of [
+    ['014030', '014100', '十勝地方', '雪', 60, 'B'],
+    ['460040', '460100', '奄美地方', '晴れ', 0, 'A'],
+  ]) {
+    context.area = { office, class10: office };
+    requests.length = 0;
+    const forecast = await run('fetchJmaForecast(area)');
+    assert.deepEqual(requests.map((url) => url.split('/').slice(-2).join('/')),
+      [`forecast/${file}.json`, `overview_forecast/${file}.json`]);
+    assert.equal(forecast.name, name);
+    assert.equal(forecast.days[0].text, text);
+    assert.equal(forecast.days[0].slots[0].value, pop);
+    assert.equal(forecast.reliabilities['2026-12-07'], grade);
+    assert.equal(forecast.office, office);
+    await run('fetchWarnings(area)');
+    assert.match(requests.at(-1), new RegExp(`/r8/${office}\\.json$`));
+  }
+  context.mismatch = make([['460010', '薩摩地方', '雨', '70'], ['460020', '大隅地方', '曇り', '30']],
+    [['460100', '鹿児島県（奄美地方除く）', 'C'], ['460030', '別区域', 'A']]);
+  const unmatched = run('const result = formatJmaForecast(mismatch, { text: "見本の概況。" }, area); renderJmaForecast(result); result;');
+  assert.equal(unmatched.days.length, 0);
+  assert.equal(Object.keys(unmatched.reliabilities).length, 0);
+  assert.match(element('jmaForecast').innerHTML, /気象庁で見る/);
+  assert.match(element('jmaForecast').innerHTML, /area_code=460040/);
+  assert.doesNotMatch(element('jmaForecast').innerHTML, /薩摩|大隅|見本の概況/);
+});
+
+test('アメダス採用は距離・標高・鮮度・品質の境界を守る', () => {
+  const { context, run } = loadApp();
+  const time = '2026-12-04T23:20:00+09:00';
+  const station = { name: '東京', distance: 10000, alt: 0, values: { temp: [0, 0] } };
+  context.observation = { time, stations: [station] };
+  context.now = midnight;
+  const select = () => run('selectAmedasTemperature(observation, 75, now)');
+  assert.equal(select().temperature, 0);
+  station.distance = 10000.01;
+  assert.equal(select(), null);
+  station.distance = 10000;
+  station.alt = -0.01;
+  assert.equal(select(), null);
+  station.alt = null;
+  assert.equal(select(), null);
+  station.alt = 0;
+  assert.equal(run('selectAmedasTemperature(observation, null, now)'), null);
+  context.now += 1;
+  assert.equal(select(), null);
+  context.now = Date.parse(time) - 1;
+  assert.equal(select(), null);
+  context.now += 1;
+  assert.equal(select().temperature, 0);
+  for (const bad of [undefined, [null, 0], [0, 1], [0]]) {
+    station.values.temp = bad;
+    assert.equal(select(), null);
+  }
+  assert.equal(run(`nearestAmedas({
+    '44132': { lat: [35, 41.5], lon: [139, 45], alt: 25, kjName: '東京' }
+  }, { '44132': { temp: [5, 0] } }, tokyo)[0].alt`), 25);
+});
+
+test('実況は非同期の地点切替、キャッシュ、失効、共有に追従する', async () => {
+  const { context, element, getExpiry, run, setNow } = loadApp();
+  const f = context.f = forecastFixture();
+  f.elevation = 20;
+  f.current.temperature_2m = 10;
+  Object.assign(f.daily, { weather_code: [0, 0], temperature_2m_max: [13, 13], temperature_2m_min: [5, 5] });
+  context.second = { id: 'shinjuku', name: '新宿区', lat: 35.6895, lon: 139.6917 };
+  setNow(midnight + 20 * minute);
+  run(`
+    state.places = [tokyo, second]; state.currentId = tokyo.id;
+    for (const p of state.places) state.cacheById[p.id] = { key: locationKey(p), forecast: f };
+    renderForecast = renderCurrentTemperature;
+    renderHeader = () => {};
+    let shared;
+    shareOrCopy = async ({ text }) => { shared = text; return 'shared'; };
+    let waiting = new Map();
+    fetchAmedas = (p) => new Promise((resolve) => waiting.set(p, (name) => resolve({
+      time: '2026-12-05T00:20:00+09:00', lat: p.lat, lon: p.lon,
+      stations: [{ name, distance: 4200, alt: 25, values: { temp: [7.2, 0] } }],
+    })));
+    applyPlaceCache(tokyo);
+  `);
+  assert.equal(element('nowTemp').textContent, '10°');
+  const first = run("refreshSources(tokyo, ['amedas'], true)");
+  run('state.currentId = second.id; applyPlaceCache(second);');
+  const next = run("refreshSources(second, ['amedas'], true)");
+  run("waiting.get(tokyo)('観測点A')");
+  await first;
+  assert.equal(element('nowTempObservation').hidden, true);
+  run("waiting.get(second)('東京')");
+  await next;
+  assert.equal(element('nowTemp').textContent, '7°');
+  assert.equal(element('nowTempObservation').textContent, '実測 0:20 東京（4.2km）');
+  await run('shareTodayWeather()');
+  assert.match(run('shared'), /今の気温 7℃/);
+  run('state.currentId = tokyo.id; applyPlaceCache(tokyo);');
+  assert.equal(element('nowTempObservation').hidden, true);
+  run('state.currentId = second.id; applyPlaceCache(second);');
+  assert.equal(element('nowTempObservation').hidden, false);
+  const expiry = getExpiry();
+  assert.equal(expiry.ms, 40 * minute + 1);
+  setNow(midnight + 20 * minute + expiry.ms);
+  expiry.callback();
+  assert.equal(element('nowTemp').textContent, '10°');
+  assert.equal(element('nowTempObservation').hidden, true);
+  await run('shareTodayWeather()');
+  assert.match(run('shared'), /今の気温 10℃/);
+});
+
+test('表示中の予報は鮮度と日付で更新し、通信失敗後の再試行を抑える', async () => {
+  const { context, run, setNow, document, element } = loadApp();
+  context.f = forecastFixture();
+  setNow(midnight - 1);
+  run(`
+    state.places = [tokyo]; state.forecast = f;
+    state.fetchedAt = state.jmaFetchedAt = sourceAttempts.amedas = Date.now();
+    let calls = [];
+    refreshSources = async (place, sources) => {
+      calls.push(sources.join(','));
+      sources.forEach((source) => { sourceAttempts[source] = Date.now(); });
+    };
+    state.jmaForecast = { office: '130000', name: '東京地方', issuedAt: '2026-12-04T17:00:00+09:00',
+      days: [{ date: '2026-12-04', text: '晴れ', slots: [] }, { date: '2026-12-05', text: '曇り', slots: [] },
+        { date: '2026-12-06', text: '雨', slots: [] }] };
+    renderJmaForecast(state.jmaForecast);
+    renderForecast = () => {};
+  `);
+  assert.match(element('jmaForecast').innerHTML, /12月4日/);
+  assert.doesNotMatch(element('jmaForecast').innerHTML, /12月6日/);
+  await run('refreshVisibleWeather()');
+  assert.equal(run('calls.length'), 0);
+  setNow(midnight);
+  run('updateForecastClock()');
+  assert.doesNotMatch(element('jmaForecast').innerHTML, /12月4日/);
+  assert.match(element('jmaForecast').innerHTML, /12月6日/);
+  document.visibilityState = 'hidden';
+  await run('refreshVisibleWeather()');
+  assert.equal(run('calls.length'), 0);
+  document.visibilityState = 'visible';
+  await run('refreshVisibleWeather()');
+  assert.equal(run('calls[0]'), 'forecast,jmaForecast');
+  setNow(midnight + minute);
+  await run('refreshVisibleWeather()');
+  assert.equal(run('calls.length'), 1);
+  setNow(midnight + 10 * minute);
+  await run('refreshVisibleWeather()');
+  assert.equal(run('calls[1]'), 'forecast,jmaForecast,amedas');
+  run('state.fetchedAt = state.jmaFetchedAt = Date.now()');
+  setNow(midnight + 39 * minute);
+  await run('refreshVisibleWeather()');
+  assert.equal(run('calls[2]'), 'amedas');
+  setNow(midnight + 40 * minute);
+  await run('refreshVisibleWeather()');
+  assert.equal(run('calls[3]'), 'forecast,jmaForecast');
+});
+
+test('対象時間の欠測・重複で降水が少ないと断定せず、判明した雨は表示する', () => {
+  const { context, run } = loadApp();
+  const f = context.f = forecastFixture();
+  delete f.minutely_15;
+  const outlook = () => run(`rainOutlook(f, '${reference}').message`);
+  const umbrella = () => run(`umbrellaGuide(todayPrecipitation(f, 0, '${reference}')).join(' ')`);
+  assert.match(outlook(), /降水の可能性が低め/);
+  assert.match(umbrella(), /不要/);
+  f.hourly.rain[2] = null;
+  assert.doesNotMatch(outlook(), /低め/);
+  assert.doesNotMatch(umbrella(), /不要/);
+  f.hourly.rain[2] = 0;
+  f.hourly.precipitation_probability[5] = null;
+  assert.doesNotMatch(outlook(), /低め/);
+  f.hourly.precipitation_probability[5] = 0;
+  f.hourly.time[3] = f.hourly.time[4];
+  assert.doesNotMatch(outlook(), /低め/);
+  assert.doesNotMatch(run(`fifteenHourRain(f.hourly, '${reference}')`), /低め/);
+  assert.doesNotMatch(umbrella(), /不要/);
+  f.hourly.showers[1] = 0.7;
+  assert.match(outlook(), /11時ごろから雨/);
+  assert.match(umbrella(), /折りたたみ/);
+  assert.equal(run('windDir(null)'), '—');
+  assert.equal(run('windDir(0)'), '北');
+});
+
+test('現在線・時刻目盛り・気温点が同じX座標を使う', () => {
+  const { element, run } = loadApp();
+  const attributes = {};
+  const chart = element('hourChartScroll');
+  chart.querySelector = () => ({
+    dataset: { start: Date.parse('2026-12-05T00:00:00Z'), width: 114 },
+    toggleAttribute() {}, setAttribute(name, value) { attributes[name] = value; },
+  });
+  run(`renderHourChart({
+    time: ['2026-12-05T00:00', '2026-12-05T01:00'], temperature_2m: [5, 6], precipitation: [0, null],
+    weather_code: [0, 0], is_day: [0, 0], precipitation_probability: [0, 0]
+  }, 0); updateHourChartNow({ utc_offset_seconds: 32400 });`);
+  assert.match(chart.innerHTML, /text x="28\.5" y="36"/);
+  assert.match(chart.innerHTML, /circle cx="28\.5"/);
+  assert.match(chart.innerHTML, /降水量 0\.0mm/);
+  assert.match(chart.innerHTML, /降水量 データなし/);
+  assert.equal(attributes.x1, 28.5);
+  assert.equal(attributes.x2, 28.5);
 });
 
 test('レーダーは欠番・重複・順序の乱れに強く、実況15分・雷10分の境界を守る', () => {

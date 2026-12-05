@@ -2,6 +2,7 @@ dev-samples/*
 !dev-samples/rasrf-target-times.json
 !dev-samples/test-rasrf.js
 !dev-samples/test-web.js
+!dev-samples/check-jma-forecast.js
 key.properties
 *.jks
 *.keystore
