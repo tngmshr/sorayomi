@@ -1,8 +1,10 @@
 /* そらよみ サービスワーカー: アプリ本体だけを保存する（予報データは保存しない） */
-const CACHE = 'sorayomi-v1.8.0';
+const CACHE = 'sorayomi-v1.8.0-cats';
 const SHELL = [
   './', './index.html', './style.css', './cat.js', './radar-forecast.js', './app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
+  './cats/cat-sunny.webp', './cats/cat-cloudy.webp', './cats/cat-rain.webp', './cats/cat-snow.webp',
+  './cats/cat-storm.webp', './cats/cat-hot.webp', './cats/cat-cold.webp', './cats/cat-night.webp',
 ];
 const LEAFLET = [
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',

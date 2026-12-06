@@ -737,10 +737,16 @@ function updateForecastClock() {
   markCurrentHour(f);
 }
 
+let pendingWeatherCat = null;
+
 function renderWeatherCat() {
   const f = state.forecast;
-  $('weatherCat').hidden = !f || !$('showCat').checked || typeof weatherCat === 'undefined';
-  if ($('weatherCat').hidden) return;
+  const container = $('weatherCat');
+  container.hidden = !f || !$('showCat').checked || typeof weatherCat === 'undefined';
+  if (container.hidden) {
+    pendingWeatherCat = null;
+    return;
+  }
   const mood = weatherCat.catMood({
     code: precipitationWeatherCode(f.current),
     high: f.daily.temperature_2m_max[todayIndex(f)],
@@ -750,11 +756,26 @@ function renderWeatherCat() {
   });
   const art = $('catArt');
   const phraseKey = mood + ':' + forecastLocalTime(f).slice(0, 10);
-  if (art.dataset.phraseKey === phraseKey) return;
-  const { lines } = weatherCat.poses[mood];
-  art.innerHTML = weatherCat.svg(mood);
-  $('catLine').textContent = lines[Math.floor(Math.random() * lines.length)];
-  art.dataset.phraseKey = phraseKey;
+  if (art.dataset.phraseKey === phraseKey) {
+    pendingWeatherCat = null;
+    return;
+  }
+  if (pendingWeatherCat?.phraseKey === phraseKey) return;
+  const image = weatherCat.createImage(mood);
+  const pending = { phraseKey };
+  pendingWeatherCat = pending;
+  // 読み込み中は今の絵を残し、デコード済みの絵と一言を同時に表示する。
+  image.decode().then(() => {
+    if (pendingWeatherCat !== pending) return;
+    const { lines } = weatherCat.poses[mood];
+    art.replaceChildren(image);
+    $('catLine').textContent = lines[Math.floor(Math.random() * lines.length)];
+    art.dataset.phraseKey = phraseKey;
+  }, () => {
+    // 一時的な読み込み失敗は、次の描画で再試行できるようにする。
+  }).finally(() => {
+    if (pendingWeatherCat === pending) pendingWeatherCat = null;
+  });
 }
 
 const SNOW_CODES = [71, 73, 75, 77, 85, 86];

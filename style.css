@@ -188,15 +188,9 @@ main:is([data-view="hourly"], [data-view="week"]) .warnings-quiet > :not(.warn-n
 .rain-later { margin: 0 0 8px; color: var(--sub); font-size: .85rem; }
 .weather-cat { flex: 0 0 auto; width: clamp(106px, 35%, 132px); text-align: center; }
 .cat-illustration { display: block; width: 100%; height: auto; }
-.weather-cat .cat-illustration { width: 96px; max-width: 100%; margin: 0 auto; }
-.cat-line { margin-top: 2px; color: #fff; font-size: .75rem; line-height: 1.35; }
-.cat-illustration .cat-sway { transform-box: fill-box; transform-origin: left bottom; animation: cat-sway 3.4s ease-in-out infinite; }
-.cat-illustration .cat-drip { animation: cat-drip 2.2s ease-in-out infinite; }
-@keyframes cat-sway { 50% { transform: rotate(-6deg); } }
-@keyframes cat-drip { 50% { transform: translateY(2px); opacity: .72; } }
-@media (prefers-reduced-motion: reduce) {
-  .cat-illustration :is(.cat-sway, .cat-drip) { animation: none; }
-}
+#catArt { width: 96px; max-width: 100%; aspect-ratio: 112 / 104; margin: 0 auto; }
+.weather-cat .cat-illustration { height: 100%; object-fit: contain; }
+.cat-line { min-height: 1.35em; margin-top: 2px; color: #fff; font-size: .75rem; line-height: 1.35; }
 .today-details { margin-top: 12px; }
 .today-details > summary {
   min-height: 44px; padding: 9px 13px; border: 1px solid var(--line);

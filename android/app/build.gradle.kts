@@ -16,6 +16,7 @@ val webAssets = layout.buildDirectory.dir("generated/webassets")
 val copyWebAssets by tasks.registering(Copy::class) {
     from(rootProject.layout.projectDirectory.dir("..")) {
         include("index.html", "style.css", "cat.js", "radar-forecast.js", "app.js", "sw.js", "manifest.webmanifest", "icons/**")
+        include("cats/*.webp")
     }
     into(webAssets.map { it.dir("www") })
 }
