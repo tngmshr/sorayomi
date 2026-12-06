@@ -30,6 +30,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
@@ -80,7 +81,7 @@ class MainActivity : ComponentActivity() {
                 webView.evaluateJavascript("window.sorayomiBack?.() === true") { result ->
                     checkingBack = false
                     if (result == "true" || isFinishing || isDestroyed) return@evaluateJavascript
-                    if (webView.canGoBack()) webView.goBack() else finish()
+                    finish()
                 }
             }
         })
@@ -345,7 +346,9 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun getWeatherSettings(): String = weatherState.settings.toJson()
-            .put("permission", notificationPermissionState()).toString()
+            .put("permission", notificationPermissionState())
+            .put("blockedChannels", JSONArray(WeatherNotifications.blockedChannels(this@MainActivity)))
+            .toString()
 
         @JavascriptInterface
         fun setShowCat(enabled: Boolean) = synchronized(WeatherState.lock) {

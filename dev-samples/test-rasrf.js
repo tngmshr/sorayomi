@@ -54,11 +54,20 @@ assert.deepEqual(selectFrames(targetTimes, selected[0].validtime), selected.slic
 assert.deepEqual(selectFrames(null, cutoff), []);
 assert.deepEqual(selectFrames([null, { ...selected[0], validtime: '20261131000000' }], cutoff), []);
 
+// +3時間目標が前コマの終端を5分過ぎていれば、次の積算区間を選ぶ。
+const jumps = [{ basetime: nowcastBase, validtime: cutoff }, ...selected];
+const jump = (target) => radarForecast.jumpFrameIndex(jumps, timestamp(target), hour / 2);
+assert.equal(jump('20261204215500'), 0);
+assert.equal(jump('20261205000000'), 2);
+assert.equal(jump('20261205000500'), 3);
+assert.equal(jump('20261205113100'), -1);
+
 async function checkWebRadar() {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
-      style: { setProperty() {} }, classList: { toggle() {} }, setAttribute() {}, querySelectorAll: () => [],
+      style: { setProperty() {} }, parentElement: { style: { setProperty() {} } },
+      classList: { toggle() {} }, setAttribute() {}, querySelectorAll: () => [],
     });
     return elements.get(id);
   };
@@ -83,22 +92,26 @@ async function checkWebRadar() {
   assert.equal(run('MOCK_RASRF'), true);
   await run('radar.bindControls = () => {}; openMockRadar()');
   assert.deepEqual(requests, ['./dev-samples/rasrf-target-times.json']);
-  assert.match(element('radarStatus').textContent, /^見本データ/);
+  assert.match(element('radarStatus').textContent, /^見本データ・新宿区/);
   assert.equal(element('radarSlider').max, '37');
   assert.equal(run('radar.frames[24].validtime'), cutoff);
   run('radar.show(25)');
   assert.equal(element('radarTime').textContent, '+2時間 08:00');
   assert.equal(element('radarMode').textContent, '降水短時間予報');
-
+  assert.equal(element('radarInterval').textContent, '07:00〜08:00の積算');
   run('radar.TileLayer = TileLayer');
   assert.equal(run('radar.layer(selected[0]).url'),
     'https://www.jma.go.jp/bosai/jmatile/data/rasrf/20261204210000/immed/20261204230000/surf/rasrf/{z}/{x}/{y}.png');
   assert.match(run('radar.layer(legacy).url'), /\/none\/20261204230000\/surf\/rasrf\//);
   assert.match(run('radar.layer(radar.frames[24]).url'), /\/nowc\/20261204210000\/none\/20261204220000\/surf\/hrpns\//);
+
+  run("const midnightFrame = { ...selected[0], validtime: '20261205150000' }; radar.setFrames([radar.frames[12]], [], [midnightFrame]); radar.show(1)");
+  assert.match(element('radarTime').textContent, /12\/6 00:00$/);
+  assert.equal(element('radarInterval').textContent, '12/5 23:00〜12/6 00:00の積算');
 }
 
 checkWebRadar().then(() => {
-  console.log('降水短時間予報の間隔、発表途中の補完、見本画面、タイルURLを確認');
+  console.log('降水短時間予報の間隔、発表途中の補完、時刻ジャンプ、日付またぎ、見本画面、タイルURLを確認');
 }).catch((error) => {
   console.error(error);
   process.exitCode = 1;

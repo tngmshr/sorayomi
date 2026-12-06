@@ -100,7 +100,7 @@
 
   <section id="view-week" class="view" aria-label="7日間">
     <div id="weekList" class="week"></div>
-    <p id="weekReliability" class="note" hidden>信頼度（気象庁）A 高い・B やや高い・C やや低い</p>
+    <p id="weekReliability" class="note" hidden>気象庁の週間予報の信頼度　A 高い・B やや高い・C やや低い</p>
   </section>
 
   <section id="view-radar" class="view" aria-label="雨雲レーダー">
@@ -137,20 +137,23 @@
       </div>
     </div>
     <div class="radar-timeline">
+      <div class="radar-track">
+        <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="雨雲画像の時刻" disabled>
+        <span id="radarNowcastBoundary" class="radar-boundary radar-boundary-nowcast" aria-hidden="true" hidden></span>
+        <span id="radarBoundary" class="radar-boundary" aria-hidden="true" hidden></span>
+        <div id="radarPhases" class="radar-phases" aria-hidden="true" hidden>
+          <span>実況</span><span id="radarNowcastPhase">予測</span><span id="radarShortPhase">短時間</span>
+        </div>
+      </div>
       <div class="radar-ctl">
         <button id="radarPlay" class="play-btn" type="button" aria-label="再生" disabled>▶</button>
-        <div class="radar-track">
-          <input id="radarSlider" type="range" min="0" max="0" value="0" aria-label="雨雲画像の時刻" disabled>
-          <span id="radarNowcastBoundary" class="radar-boundary radar-boundary-nowcast" title="ここからナウキャストの予測" aria-hidden="true" hidden></span>
-          <span id="radarBoundary" class="radar-boundary" title="ここから降水短時間予報" aria-hidden="true" hidden></span>
-          <div id="radarPhases" class="radar-phases" aria-hidden="true" hidden>
-            <span>実況</span><span id="radarNowcastPhase">予測</span><span id="radarShortPhase">短時間</span>
-          </div>
-        </div>
+        <button id="radarPrev" class="radar-step" type="button" aria-label="前のコマ" disabled>‹</button>
         <div class="radar-reading">
           <output id="radarTime" class="radar-time" aria-live="off">--:--</output>
-          <small><span id="radarMode"></span><span id="radarInterval" class="visually-hidden" hidden>、1時間ごとの予報</span></small>
+          <small id="radarMode"></small>
+          <small id="radarInterval" hidden></small>
         </div>
+        <button id="radarNext" class="radar-step" type="button" aria-label="次のコマ" disabled>›</button>
       </div>
       <div id="radarJumps" class="radar-jumps" role="group" aria-label="最新の実況を基準に時刻を移動">
         <button id="radarLatest" type="button" data-hours="0" disabled>いま</button>
@@ -192,6 +195,7 @@
     <button id="settingsClose" type="button" class="icon-btn" aria-label="閉じる">✕</button>
   </div>
   <div class="android-weather-form"><label><input id="showCat" type="checkbox" checked> 猫を表示する</label></div>
+  <button type="button" id="androidSettingsFromGeneral" class="small-btn" aria-haspopup="dialog" hidden>通知とウィジェット</button>
 </dialog>
 
 <dialog id="placeDlg" class="dlg" aria-labelledby="placeTitle">
@@ -202,6 +206,7 @@
   <button id="useGeo" class="geo-btn" aria-label="現在地を使う">📍 現在地を使う</button>
   <button id="registerGeoPanel" type="button" class="small-btn register-geo" aria-label="現在地を固定の地点として登録" hidden>＋ この場所を登録</button>
   <ul id="placeList" class="place-list"></ul>
+  <p id="placeActionsHelp" class="note place-actions-help" hidden>☆ 起動時に表示　✎ 編集　↑↓ 並べ替え　🗑 削除</p>
   <form id="searchForm" class="search">
     <input id="searchInput" type="search" aria-label="市区町村名・駅名などで地点を検索" placeholder="例 新宿区、駅名" autocomplete="off" enterkeyhint="search">
     <button type="submit" aria-label="地点を検索">検索</button>
@@ -218,15 +223,16 @@
   </div>
   <p id="androidWeatherPlace" class="inline-status"></p>
   <form id="androidWeatherForm" class="android-weather-form">
-    <label><input id="notify-warnings" type="checkbox"> 警報・注意報</label>
-    <label><input id="notify-rain" type="checkbox"> 1時間以内に雨</label>
-    <label><input id="notify-morning" type="checkbox"> 朝の天気</label>
-    <label class="morning-time">朝の通知時刻 <input id="morningTime" type="time" value="07:00" required></label>
-    <label id="umbrellaSetting" hidden><input id="notify-umbrella" type="checkbox"> 明日は傘が必要（夕方）</label>
+    <label><input id="notify-warnings" type="checkbox"> <span>警報・注意報<small id="channel-warnings" class="note channel-status" hidden>端末設定で無効</small></span></label>
+    <label><input id="notify-rain" type="checkbox"> <span>1時間以内に雨<small id="channel-rain" class="note channel-status" hidden>端末設定で無効</small></span></label>
+    <label><input id="notify-morning" type="checkbox"> <span>朝の天気<small id="channel-morning" class="note channel-status" hidden>端末設定で無効</small></span></label>
+    <label class="morning-time">朝の通知時刻（日本時間） <input id="morningTime" type="time" value="07:00" required></label>
+    <label id="umbrellaSetting" hidden><input id="notify-umbrella" type="checkbox"> <span>明日は傘が必要（夕方）<small id="channel-umbrella" class="note channel-status" hidden>端末設定で無効</small></span></label>
   </form>
   <p id="notificationPermission" class="inline-status" role="status"></p>
   <button id="notificationSystemSettings" type="button" class="small-btn" hidden>端末の通知設定を開く</button>
-  <p><button id="widgetUpdate" type="button" class="small-btn">ウィジェットを今すぐ更新</button></p>
+  <p class="note">個別設定はホーム画面でウィジェットを長押しし、編集から開きます。</p>
+  <p><button id="widgetUpdate" type="button" class="small-btn">ウィジェットの更新を依頼</button></p>
   <p id="widgetUpdateStatus" class="inline-status" role="status"></p>
   <p>アプリの版 <span id="androidVersion" class="version"></span></p>
 </dialog>

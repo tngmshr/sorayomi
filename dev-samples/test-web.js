@@ -121,6 +121,29 @@ test('1時間の積算は終端から1時間戻す。翌日0時の積算は前�
   assert.equal(run('precipitationTypes({ precipitation: 1, weather_code: 73 }).rain'), 0);
 });
 
+test('今日と共有の降水確率は、翌日0時の積算を含む同じ時間別予報で集計する', () => {
+  const { context, run } = loadApp();
+  const day = '2026-12-06';
+  const start = Date.parse(`${day}T00:00Z`);
+  const probability = Array(26).fill(10);
+  probability[0] = 57; // 前日の23時台。日別API値の見本。
+  probability[6] = 55;
+  probability[24] = 76; // 当日の23時台。時刻表記は翌日0時。
+  probability[25] = 98; // 翌日の0時台。
+  context.f = {
+    daily: { time: [day, '2026-12-07'], precipitation_probability_max: [57, 98] },
+    hourly: { time: probability.map((_, i) => local(start + i * hour)), precipitation_probability: probability },
+  };
+  assert.equal(run("todayPopText(todayPrecipitation(f, 0, '2026-12-06T07:45'))"), '降水確率 これから 76% ／ 1日 76%');
+  assert.equal(run("todayPrecipitation(f, 1, '2026-12-07T00:01').remaining"), 98);
+  probability[6] = 87;
+  assert.equal(run("todayPrecipitation(f, 0, '2026-12-06T23:59').allDay"), 87);
+  probability[6] = null;
+  assert.equal(run("todayPrecipitation(f, 0, '2026-12-06T23:59').allDay"), 76);
+  probability[24] = null;
+  assert.equal(run("todayPopText(todayPrecipitation(f, 0, '2026-12-06T23:59'))"), '降水確率 これから — ／ 1日 57%');
+});
+
 test('鮮度の30分境界、保存済み予報で日付をまたぐ再描画、オンライン時の予報失敗', async () => {
   const { context, element, navigator, setNow, run } = loadApp();
   context.f = forecastFixture();

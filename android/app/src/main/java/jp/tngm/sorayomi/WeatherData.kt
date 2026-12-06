@@ -34,7 +34,7 @@ internal object WeatherData {
             "&timezone=auto&forecast_days=4&past_hours=24&forecast_hours=26&wind_speed_unit=ms" +
             "&current=temperature_2m,weather_code,is_day,rain,showers,snowfall,wind_speed_10m" +
             "&hourly=temperature_2m,weather_code,is_day,rain,showers,snowfall,precipitation_probability" +
-            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,rain_sum,showers_sum" +
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,rain_sum,showers_sum,snowfall_sum" +
             "&minutely_15=rain,showers,snowfall&past_minutely_15=4&forecast_minutely_15=14")
         return NativeForecast.downloaded(JSONObject(data))
     }
@@ -69,7 +69,7 @@ internal class NativeForecast(val data: JSONObject) {
         val start = localTime(now).toLocalDate()
         return (0L..3L).map { start.plusDays(it) }.map { date ->
             val index = todayIndex(date.toString()) ?: -1
-            WidgetDay(date, daily.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
+            WidgetDay(date, dailyWeatherCode(index),
                 daily.number("temperature_2m_max", index), daily.number("temperature_2m_min", index),
                 daily.number("precipitation_probability_max", index))
         }
@@ -77,7 +77,8 @@ internal class NativeForecast(val data: JSONObject) {
 
     fun widgetTemperatures(anchor: LocalDateTime): TemperatureSeries = temperatureSeries(hourly.timed { index ->
         WidgetHour(hourly.number("temperature_2m", index).takeIf(Double::isFinite),
-            hourly.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
+            precipitationWeatherCode(hourly.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
+                hourly.number("rain", index), hourly.number("showers", index), hourly.number("snowfall", index)),
             hourly.optJSONArray("is_day")?.optInt(index, 1) != 0)
     }, anchor)
 
@@ -107,7 +108,7 @@ internal class NativeForecast(val data: JSONObject) {
         val probability = remainingProbability(local, local.toLocalDate().toString())
         return SmallWeather(degrees(current.optDouble("temperature_2m")),
             if (probability.isFinite()) "${probability.roundToInt()}%" else "—",
-            current.optInt("weather_code", -1), current.optInt("is_day", 1) != 0)
+            currentWeatherCode(), current.optInt("is_day", 1) != 0)
     }
 
     fun tomorrowUmbrella(now: Instant): String? {
@@ -122,6 +123,12 @@ internal class NativeForecast(val data: JSONObject) {
 
     private fun JSONObject.number(key: String, index: Int) = optJSONArray(key)?.optDouble(index) ?: Double.NaN
 
+    private fun currentWeatherCode() = precipitationWeatherCode(current.optInt("weather_code", -1),
+        current.optDouble("rain"), current.optDouble("showers"), current.optDouble("snowfall"))
+
+    private fun dailyWeatherCode(index: Int) = precipitationWeatherCode(daily.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
+        daily.number("rain_sum", index), daily.number("showers_sum", index), daily.number("snowfall_sum", index))
+
     private fun <T> JSONObject.timed(value: (Int) -> T): Map<LocalDateTime, T> {
         val times = optJSONArray("time") ?: return emptyMap()
         return buildMap {
@@ -135,14 +142,14 @@ internal class NativeForecast(val data: JSONObject) {
     private fun parseTime(value: String): LocalDateTime? = runCatching { LocalDateTime.parse(value) }.getOrNull()
 
     fun currentText(): String {
-        val weather = weatherName(current.optInt("weather_code", -1), current.optInt("is_day") == 0)
+        val weather = weatherName(currentWeatherCode(), current.optInt("is_day") == 0)
         return "${degrees(current.optDouble("temperature_2m"))}  $weather"
     }
 
     fun cat(now: Instant, warning: Boolean): WeatherCat {
         val index = todayIndex(localTime(now).toLocalDate().toString()) ?: -1
         return catMood(
-            code = current.optInt("weather_code", -1),
+            code = currentWeatherCode(),
             high = daily.number("temperature_2m_max", index),
             wind = current.optDouble("wind_speed_10m"),
             night = current.optInt("is_day", -1) == 0,
@@ -156,7 +163,7 @@ internal class NativeForecast(val data: JSONObject) {
         val index = todayIndex(date) ?: return null
         val highValue = daily.number("temperature_2m_max", index)
         val lowValue = daily.number("temperature_2m_min", index)
-        val code = daily.optJSONArray("weather_code")?.optInt(index, -1) ?: -1
+        val code = dailyWeatherCode(index)
         val high = degrees(highValue)
         val low = degrees(lowValue)
         val maximum = if (remaining) remainingProbability(local, date)
@@ -217,7 +224,8 @@ internal class NativeForecast(val data: JSONObject) {
             require(forecast.widgetTime() != null)
             for ((section, fields) in mapOf(
                 "hourly" to listOf("rain", "showers", "snowfall", "temperature_2m", "weather_code", "is_day", "precipitation_probability"),
-                "daily" to listOf("rain_sum", "showers_sum", "weather_code", "temperature_2m_max", "temperature_2m_min", "precipitation_probability_max"),
+                "daily" to (listOf("rain_sum", "showers_sum", "weather_code", "temperature_2m_max", "temperature_2m_min", "precipitation_probability_max") +
+                    listOf("snowfall_sum").filter { forecast.daily.has(it) }),
                 "minutely_15" to listOf("rain", "showers", "snowfall"),
             )) {
                 val values = data.getJSONObject(section)
@@ -245,6 +253,12 @@ internal class NativeForecast(val data: JSONObject) {
         }
     }
 }
+
+private val rainWeatherCodes = setOf(51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99)
+
+// Web の precipitationWeatherCode と同様、雨もにわか雨もなく降雪があるときだけ補正する。
+internal fun precipitationWeatherCode(code: Int, rain: Double, showers: Double, snow: Double): Int =
+    if (code in rainWeatherCodes && rainAmount(rain, showers) == 0.0 && snow.isFinite() && snow > 0) 73 else code
 
 internal fun weatherName(code: Int, night: Boolean = false): String = when (code) {
     0 -> if (night) "🌙 快晴" else "☀️ 快晴"

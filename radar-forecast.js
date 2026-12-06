@@ -80,12 +80,27 @@ const radarForecast = (() => {
     return index;
   }
 
+  function jumpFrameIndex(frames, target, tolerance) {
+    const nowcast = frames.filter((frame) => frame.source !== 'rasrf');
+    if (target <= timestamp(nowcast.at(-1)?.validtime)) {
+      const nearest = closestFrameIndex(nowcast, target, tolerance);
+      return nearest < 0 ? -1 : frames.indexOf(nowcast[nearest]);
+    }
+    // 短時間予報の有効時刻は1時間積算の終端。重なる場合は終端が先に来る区間を使う。
+    const containing = frames.findIndex((frame) => {
+      if (frame.source !== 'rasrf') return false;
+      const end = timestamp(frame.validtime);
+      return end - HOUR < target && target <= end;
+    });
+    return containing >= 0 ? containing : closestFrameIndex(frames, target, tolerance);
+  }
+
   function isRecentObservation(frame, now = Date.now()) {
     const age = now - timestamp(frame?.validtime);
     return age >= 0 && age <= 15 * MINUTE;
   }
 
-  return { timestamp, selectFrames, nowcastFrames, recentObservations, closestFrameIndex, isRecentObservation };
+  return { timestamp, selectFrames, nowcastFrames, recentObservations, closestFrameIndex, jumpFrameIndex, isRecentObservation };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = radarForecast;

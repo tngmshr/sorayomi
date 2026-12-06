@@ -88,6 +88,13 @@ internal object WeatherNotifications {
         ))
     }
 
+    fun blockedChannels(context: Context): List<String> {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        return listOf(WARNINGS, RAIN, MORNING, UMBRELLA).filter { channel ->
+            manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
+        }
+    }
+
     fun allowed(context: Context, channel: String): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false

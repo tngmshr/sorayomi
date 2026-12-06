@@ -71,11 +71,12 @@ internal fun miniRadarForecast(frames: List<RadarFrame>, observed: Instant, cuto
     closestPanels(selectForecastFrames(frames, cutoff), observed)
 
 private fun closestPanels(frames: List<RadarFrame>, observed: Instant): List<RadarFrame> {
-    // 短時間予報は前1時間の雨量。対象時刻に近い区間を選び、画像には実際の時間帯を表示する。
+    // 短時間予報は前1時間の雨量。目標時刻を含む区間を優先する。
     val panels = listOf(1L, 3L).mapNotNull { hour ->
         val target = observed.plusSeconds(hour * HOUR_SECONDS)
         fun distance(frame: RadarFrame) = abs(frame.validTime.epochSecond - target.epochSecond)
-        frames.minByOrNull(::distance)?.takeIf { distance(it) <= HOUR_SECONDS }
+        frames.firstOrNull { target > it.validTime.minusSeconds(HOUR_SECONDS) && target <= it.validTime }
+            ?: frames.minByOrNull(::distance)?.takeIf { distance(it) <= HOUR_SECONDS }
     }
     return panels.takeIf { it.size == 2 && it[0].validTime < it[1].validTime }.orEmpty()
 }

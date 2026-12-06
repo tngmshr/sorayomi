@@ -104,6 +104,7 @@ main { max-width: 640px; margin: 0 auto; padding: 12px 16px 24px; }
   background: var(--accent-soft); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: .92rem;
 }
 .message button { margin-top: 8px; }
+main[data-view="radar"] #message { display: none; }
 .source-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--sub); font-size: .85rem; }
 .source-feedback button, .message .source-feedback button { margin: 0; }
 .source-link { display: inline-flex; min-height: 44px; align-items: center; font-size: .85rem; }
@@ -264,7 +265,7 @@ main:is([data-view="hourly"], [data-view="week"]) .warnings-quiet > :not(.warn-n
 .jma-pops strong { font-size: .95rem; }
 .jma-overview p { white-space: pre-line; }
 summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
-.jma-overview summary { color: var(--accent); font-size: .875rem; }
+.jma-overview summary { min-height: 44px; padding-block: 11px; color: var(--accent); font-size: .875rem; }
 .jma-overview .less-text, .jma-overview details[open] .more-text, .jma-overview:has(details[open]) .jma-preview { display: none; }
 .jma-overview details[open] .less-text { display: inline; }
 .jma-source { display: inline-block; margin-top: 6px; font-size: .85rem; }
@@ -382,21 +383,31 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .radar-key i { width: 9px; height: 13px; }
 .radar-unit { margin-bottom: 2px; color: var(--sub); }
 .radar-timeline { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-top: 6px; padding: 3px 5px; }
-.radar-ctl { display: flex; align-items: center; gap: 7px; padding: 0 3px; }
+.radar-ctl { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 4px; margin-bottom: 3px; }
 .play-btn {
-  width: 44px; height: 44px; border-radius: 8px; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 1rem; flex: none;
+  width: 44px; height: 44px; border-radius: 8px; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 1rem;
 }
-.play-btn:disabled { opacity: .5; cursor: default; }
-.radar-track { flex: 1; min-width: 0; position: relative; }
-.radar-ctl input { display: block; width: 100%; margin: 0; min-height: 44px; accent-color: var(--accent); }
-.radar-boundary { position: absolute; left: calc(8px + (100% - 16px) * var(--boundary)); top: 27px; height: 9px; border-left: 3px solid var(--accent); pointer-events: none; }
-.radar-boundary-nowcast { border-left: 2px dashed var(--sub); }
-.radar-phases { display: grid; grid-template-columns: var(--phases, 1fr 1fr 1fr); margin: -9px 8px 1px; color: var(--sub); font-size: .64rem; text-align: center; white-space: nowrap; pointer-events: none; }
-@media (max-width: 340px) { .radar-phases { display: none; } }
-.radar-reading { flex: 0 0 7.3rem; text-align: right; }
-.radar-reading small { display: block; font-size: .68rem; color: var(--sub); }
-.radar-reading small[hidden] { display: none; }
-.radar-time { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 6em; text-align: right; white-space: nowrap; font-size: .85rem; }
+.radar-step { border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 1.5rem; line-height: 1; }
+.radar-track {
+  --observed: var(--sub); --predicted: var(--rain); --short-forecast: var(--prob);
+  --track-fill: linear-gradient(to right, var(--observed) var(--observed-end, 100%),
+    var(--predicted) var(--observed-end, 100%) var(--short-start, 100%), var(--short-forecast) var(--short-start, 100%));
+  position: relative;
+}
+.radar-track input { appearance: none; display: block; width: 100%; height: 48px; margin: 0; padding: 0; background: transparent; cursor: ew-resize; touch-action: pan-y; }
+.radar-track input::-webkit-slider-runnable-track { height: 8px; border-radius: 8px; background: var(--track-fill); }
+.radar-track input::-moz-range-track { height: 8px; border-radius: 8px; background: var(--track-fill); }
+.radar-track input::-webkit-slider-thumb { appearance: none; width: 28px; height: 28px; margin-top: -10px; border: 2px solid var(--card); border-radius: 50%; background: var(--accent); box-shadow: inset 0 0 0 1px var(--text); }
+.radar-track input::-moz-range-thumb { box-sizing: border-box; width: 28px; height: 28px; border: 2px solid var(--card); border-radius: 50%; background: var(--accent); box-shadow: inset 0 0 0 1px var(--text); }
+.radar-boundary { position: absolute; left: var(--short-start); top: 28px; height: 6px; border-left: 2px solid var(--short-forecast); pointer-events: none; }
+.radar-boundary-nowcast { left: var(--observed-end); border-color: var(--predicted); }
+.radar-phases { display: flex; justify-content: space-evenly; gap: 4px; margin: -8px 0 2px; color: var(--sub); font-size: .75rem; pointer-events: none; }
+.radar-phases span::before { content: ''; display: inline-block; width: .65em; height: .65em; border-radius: 50%; margin-right: .35em; background: var(--observed); }
+#radarNowcastPhase::before { background: var(--predicted); }
+#radarShortPhase::before { background: var(--short-forecast); }
+.radar-reading { text-align: center; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.radar-reading small { display: block; font-size: .75rem; color: var(--sub); }
+.radar-time { font-weight: 700; font-size: .875rem; }
 .radar-time.future { color: var(--accent); }
 .radar-jumps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; }
 .radar-jumps button {
@@ -413,9 +424,9 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 10px; font-size: .75rem; color: var(--sub); }
 .legend i { display: inline-block; width: 14px; height: 10px; border: 1px solid var(--line); margin-right: 3px; vertical-align: -1px; }
 .note { font-size: .8rem; color: var(--sub); }
-.thunder-controls { display: grid; justify-items: start; }
+.thunder-controls { display: grid; }
 .thunder-controls .note:empty { display: none; }
-.thunder-controls label { min-height: 44px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: .9rem; }
+.thunder-controls label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; font-size: .9rem; }
 .thunder-controls input { width: 18px; height: 18px; accent-color: var(--accent); }
 
 .credits { margin-top: 16px; font-size: .75rem; color: var(--sub); }
@@ -449,7 +460,7 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .dlg-head h2 { margin: 0; font-size: 1.15rem; }
 .geo-btn {
   width: 100%; margin: 12px 0 8px; padding: 12px; border-radius: 12px; border: 1px solid var(--accent);
-  background: var(--accent-soft); color: var(--accent); font-weight: 700;
+  background: var(--accent-soft); color: var(--text); font-weight: 700;
 }
 .place-list, .search-results { list-style: none; margin: 0; padding: 0; }
 .place-list li, .search-results li {
@@ -465,9 +476,10 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .place-list li.current .pick { font-weight: 700; color: var(--accent); }
 .place-actions { display: flex; margin-left: auto; }
 .place-actions .mini {
-  border: 0; background: none; color: var(--sub); width: 44px; font-size: 1rem;
+  border: 0; background: none; color: var(--sub); width: 44px; min-height: 44px; font-size: 1rem;
 }
 .place-actions .mini[aria-pressed="true"] { color: var(--accent); }
+.place-actions-help { margin: 6px 0 0; font-size: .75rem; }
 button:disabled { cursor: default; opacity: .45; }
 .search { display: flex; gap: 8px; margin: 14px 0 6px; }
 .search input {
@@ -503,6 +515,7 @@ button:disabled { cursor: default; opacity: .45; }
 .android-weather-form label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .android-weather-form input { accent-color: var(--accent); }
 .android-weather-form input[type="checkbox"] { width: 1.15em; height: 1.15em; }
+.channel-status { display: block; }
 .morning-time input { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
 @media (min-width: 540px) {
   .life-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }

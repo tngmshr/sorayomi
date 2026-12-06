@@ -18,11 +18,12 @@ object WidgetSeriesTest {
         timelineKeepsQuarterHourAndHourlyCoverageAcrossMidnight()
         forecastParserHandlesNewAndCachedResponses()
         separatesRainShowersAndSnow()
+        correctsSnowOnlyWeatherInWidgetsAndCat()
         usesBeginningOfAccumulationForNotificationsAndProbability()
         validatesDownloadsAndPreservesMatchingCachedValues()
         checksNotificationWindowsAndFreshness()
         selectsMiniRadarForecastsLikeWeb()
-        println("Kotlin: 気温、雨・雪、積算区間、日付またぎ、キャッシュ、通知時間帯、レーダー選択の全10項目に合格")
+        println("Kotlin: 気温、雨・雪、猫の表情、積算区間、日付またぎ、キャッシュ、通知時間帯、レーダー選択の全11項目に合格")
     }
 
     private fun temperaturesUseTheSameClockForBothDays() {
@@ -138,6 +139,23 @@ object WidgetSeriesTest {
         check(rainAmount(0.25, 0.5) == 0.75 && rainAmount(0.0, null) == null)
     }
 
+    private fun correctsSnowOnlyWeatherInWidgetsAndCat() {
+        val payload = response()
+        val current = payload.getJSONObject("current").put("weather_code", 61).put("snowfall", 1)
+        val daily = payload.getJSONObject("daily").put("weather_code", JSONArray("[61,63]")).put("snowfall_sum", JSONArray("[2,0]"))
+        payload.getJSONObject("hourly").put("weather_code", JSONArray("[61,61,61]"))
+        val forecast = NativeForecast.downloaded(payload)
+        check(forecast.smallWeather(sampleTime).code == 73 && forecast.cat(sampleTime, false) == WeatherCat.SNOW)
+        check(forecast.currentText().contains("雪"))
+        check(forecast.widgetTemperatures(forecast.localTime(sampleTime)).future[1]?.code == 73)
+        check(forecast.widgetDays(sampleTime).take(2).map { it.code } == listOf(73, 63))
+        current.put("showers", 0.2)
+        check(NativeForecast.downloaded(payload).smallWeather(sampleTime).code == 61)
+        current.put("showers", JSONObject.NULL)
+        daily.remove("snowfall_sum")
+        check(NativeForecast.downloaded(payload).let { it.smallWeather(sampleTime).code == 61 && it.widgetDays(sampleTime).first().code == 61 })
+    }
+
     private fun usesBeginningOfAccumulationForNotificationsAndProbability() {
         val data = response()
         val hourly = data.getJSONObject("hourly")
@@ -228,6 +246,9 @@ object WidgetSeriesTest {
         val delayedPanels = miniRadarForecast(frames, observed.minusSeconds(300), cutoff.minusSeconds(300))
         check(delayedPanels.map { it.valid } == listOf("20261204220000", "20261205000000"))
         check(delayedPanels.all { it.member == "immed" && it.baseTime == observed })
+        val laterObservation = observed.plusSeconds(300)
+        val laterPanels = miniRadarForecast(frames, laterObservation, cutoff)
+        check(laterPanels.map { it.valid } == listOf("20261204230000", "20261205010000"))
 
         val partial = forecast[1].copy(base = "20261204211000", valid = "20261205001000",
             baseTime = observed.plusSeconds(600), validTime = forecast[1].validTime.plusSeconds(600))
