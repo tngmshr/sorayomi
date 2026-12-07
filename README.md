@@ -1,4 +1,4 @@
-# そらよみ v1.9.0 — 完全無料の天気予報
+# そらよみ v1.9.1 — 完全無料の天気予報
 
 **▶ アプリを開く: https://tngmshr.github.io/sorayomi/** ／ ソース: [GitHub](https://github.com/tngmshr/sorayomi)
 
@@ -48,6 +48,10 @@ python -m http.server 5890
 して http://localhost:5890/ を開きます。
 
 `http://localhost:5890/#mock-rasrf` で、ネット接続なしに新宿区の見本とスライダーを確認できます。地図と降水域は模式表示です。時刻選択の検証は `node dev-samples/test-rasrf.js` で実行できます。
+
+## v1.9.1 の変更
+
+- 雨雲レーダーの色を凡例とそろえました。雨雲を不透明で重ね、凡例を気象庁の8段階（1mm未満・1・5・10・20・30・50・80）にしました。
 
 ## v1.9.0 の変更
 
