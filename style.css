@@ -374,7 +374,7 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
   font-size: .68rem; font-weight: 680; font-variant-numeric: tabular-nums;
 }
 .radar-key > span:not(.radar-unit) { display: flex; align-items: center; gap: 4px; }
-.radar-key i { width: 9px; height: 13px; }
+.radar-key i { width: 9px; height: 13px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .18); }
 .radar-unit { margin-bottom: 2px; color: var(--sub); }
 .radar-timeline { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-top: 6px; padding: 3px 5px; }
 .radar-ctl { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 4px; margin-bottom: 3px; }

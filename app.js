@@ -2408,7 +2408,8 @@ const radar = {
       }
       const online = navigator.onLine !== false;
       const layer = online ? this.layer(f) : this.layers[current];
-      if (layer && layer.options.opacity !== 0.75) layer.setOpacity(0.75);
+      // 凡例と同じ色に見えるよう不透明で重ねる（タイルは気象庁の配色そのまま）。
+      if (layer && layer.options.opacity !== 1) layer.setOpacity(1);
       if (online) for (const frame of nearby) this.layer(frame);
       this.showThunder();
     } else if (MOCK_RASRF) {
