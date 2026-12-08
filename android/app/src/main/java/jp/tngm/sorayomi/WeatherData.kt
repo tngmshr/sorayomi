@@ -31,7 +31,7 @@ internal object WeatherData {
 
     fun forecast(place: WeatherPlace): NativeForecast {
         val data = get("https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}" +
-            "&timezone=auto&forecast_days=4&past_hours=24&forecast_hours=26&wind_speed_unit=ms" +
+            "&timezone=auto&forecast_days=5&past_hours=24&forecast_hours=98&wind_speed_unit=ms" +
             "&current=temperature_2m,weather_code,is_day,rain,showers,snowfall,wind_speed_10m" +
             "&hourly=temperature_2m,weather_code,is_day,rain,showers,snowfall,precipitation_probability" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,rain_sum,showers_sum,snowfall_sum" +
@@ -44,7 +44,7 @@ internal object WeatherData {
 }
 
 internal val japanZone: ZoneId = ZoneId.of("Asia/Tokyo")
-private val widgetClock = DateTimeFormatter.ofPattern("HH時mm分", Locale.JAPAN)
+private val widgetClock = DateTimeFormatter.ofPattern("HH:mm", Locale.JAPAN)
 
 internal data class WidgetDay(val date: LocalDate, val code: Int, val high: Double, val low: Double, val rain: Double)
 internal data class SmallWeather(val temperature: String, val probability: String, val code: Int, val daylight: Boolean)
@@ -62,16 +62,17 @@ internal class NativeForecast(val data: JSONObject) {
     fun widgetCurrent(): String? {
         val time = widgetTime() ?: return null
         val temperature = current.optDouble("temperature_2m").takeIf(Double::isFinite) ?: return null
-        return "${time.format(widgetClock)}現在：${String.format(Locale.JAPAN, "%.1f", temperature)}℃"
+        return "予報 ${String.format(Locale.JAPAN, "%.1f", temperature)}℃（${time.format(widgetClock)}）"
     }
 
     fun widgetDays(now: Instant): List<WidgetDay> {
         val start = localTime(now).toLocalDate()
+        val hourlyProbs = hourly.timed { hourly.number("precipitation_probability", it) }
         return (0L..3L).map { start.plusDays(it) }.map { date ->
             val index = todayIndex(date.toString()) ?: -1
             WidgetDay(date, dailyWeatherCode(index),
                 daily.number("temperature_2m_max", index), daily.number("temperature_2m_min", index),
-                daily.number("precipitation_probability_max", index))
+                dayPrecipitationMaximum(hourlyProbs, date, daily.number("precipitation_probability_max", index)))
         }
     }
 
@@ -79,7 +80,8 @@ internal class NativeForecast(val data: JSONObject) {
         WidgetHour(hourly.number("temperature_2m", index).takeIf(Double::isFinite),
             precipitationWeatherCode(hourly.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
                 hourly.number("rain", index), hourly.number("showers", index), hourly.number("snowfall", index)),
-            hourly.optJSONArray("is_day")?.optInt(index, 1) != 0)
+            hourly.optJSONArray("is_day")?.optInt(index, 1) != 0,
+            rainAmount(hourly.number("rain", index), hourly.number("showers", index)))
     }, anchor)
 
     private fun rainSeries(section: JSONObject?) = section?.timed { index ->

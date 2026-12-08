@@ -449,7 +449,7 @@ internal object AdvancedWidgets {
 
     private fun renderRainTimeline(context: Context, size: SizeF, views: RemoteViews, placeName: String?,
         timeline: RainTimeline?, status: String?) {
-        val message = status ?: timeline?.summary() ?: "降水データなし"
+        val message = status ?: timeline?.timelineSummary() ?: "降水データなし"
         val metrics = context.resources.displayMetrics
         val lineHeight = ceil(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, metrics) / metrics.density * 1.25f)
         val headerHeight = maxOf(20f, lineHeight) + 4f

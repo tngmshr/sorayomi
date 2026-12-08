@@ -82,3 +82,28 @@ private fun closestPanels(frames: List<RadarFrame>, observed: Instant): List<Rad
 }
 
 internal fun useMiniRadar(width: Float, height: Float) = width >= 220 && height >= 105
+
+internal fun miniRadarPanelLabels(current: RadarFrame, forecasts: List<RadarFrame>): List<String> {
+    val now = current.validTime.atZone(japanZone)
+    val currentLabel = "今 ${now.hour}:${String.format(Locale.ROOT, "%02d", now.minute)}"
+    return listOf(currentLabel) + forecasts.mapIndexed { index, frame ->
+        val start = frame.validTime.minusSeconds(HOUR_SECONDS).atZone(japanZone)
+        val hours = if (index == 0) 1 else 3
+        "${hours}時間後 ${start.hour}時台"
+    }
+}
+
+internal val miniRadarLegendSteps = listOf(
+    "1" to 0xFFA0D2FF.toInt(),
+    "5" to 0xFF218CFF.toInt(),
+    "20" to 0xFFFAF500.toInt(),
+    "50+" to 0xFFFF2800.toInt(),
+)
+
+internal fun blendRadarLegendColor(color: Int, alpha: Int = 172, base: Int = 0xFFF5F5F5.toInt()): Int {
+    val inv = 255 - alpha
+    val r = (((color ushr 16) and 0xFF) * alpha + ((base ushr 16) and 0xFF) * inv + 127) / 255
+    val g = (((color ushr 8) and 0xFF) * alpha + ((base ushr 8) and 0xFF) * inv + 127) / 255
+    val b = ((color and 0xFF) * alpha + (base and 0xFF) * inv + 127) / 255
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}

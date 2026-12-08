@@ -176,30 +176,53 @@ internal object WidgetRadar {
     private fun strip(place: WeatherPlace, current: RadarFrame, image: Bitmap, forecasts: List<RadarFrame>): Bitmap {
         // 3 コマを1枚にまとめる。ARGB_8888 でも約 192 KiB。
         val panel = 136
-        val result = Bitmap.createBitmap(panel * 3, 120, Bitmap.Config.ARGB_8888)
+        val totalWidth = panel * 3
+        val result = Bitmap.createBitmap(totalWidth, 120, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val captions = listOf("実況", "+1時間目安", "+3時間目安")
-        val times = listOf(clock.format(current.validTime)) + forecasts.map {
-            "${clock.format(it.validTime.minusSeconds(3600))}〜${clock.format(it.validTime)}"
-        }
+        val captions = miniRadarPanelLabels(current, forecasts)
         paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         for (index in captions.indices) {
             val frameImage = if (index == 0) image else draw(place, forecasts[index - 1], forecast = true)
             val left = index * panel
             paint.color = Color.rgb(35, 43, 85)
-            canvas.drawRoundRect(left.toFloat(), 0f, (left + panel - 3).toFloat(), 120f, 4f, 4f, paint)
+            canvas.drawRoundRect(left.toFloat(), 0f, (left + panel - 3).toFloat(), 101f, 4f, 4f, paint)
             val center = frameImage.width / 2
             val source = android.graphics.Rect(center - 78, center - 58, center + 78, center + 42)
-            val dest = android.graphics.Rect(left + 1, 19, left + panel - 4, 101)
+            val dest = android.graphics.Rect(left + 1, 19, left + panel - 4, 99)
             canvas.drawBitmap(frameImage, source, dest, paint)
             if (index != 0) frameImage.recycle()
             paint.color = Color.WHITE
             paint.textAlign = Paint.Align.CENTER
-            paint.textSize = 15f
-            canvas.drawText(captions[index], left + panel / 2f, 15f, paint)
-            canvas.drawText(times[index], left + panel / 2f, 115f, paint)
+            paint.textSize = 13.5f
+            canvas.drawText(captions[index], left + panel / 2f, 14f, paint)
         }
+        paint.color = Color.rgb(35, 43, 85)
+        canvas.drawRoundRect(0f, 102f, (totalWidth - 3).toFloat(), 120f, 4f, 4f, paint)
+        paint.textAlign = Paint.Align.LEFT
+        paint.textSize = 11f
+        val weak = "弱"
+        val strong = "強 (mm/h)"
+        val swatchW = 16f
+        val swatchH = 9f
+        val gap = 5f
+        val legendWidth = paint.measureText(weak) + gap +
+            miniRadarLegendSteps.sumOf { (label, _) -> (swatchW + 3f + paint.measureText(label) + gap).toDouble() }.toFloat() +
+            paint.measureText(strong)
+        var cursorX = (totalWidth - 3f - legendWidth) / 2f
+        val baseline = 115f
+        paint.color = Color.WHITE
+        canvas.drawText(weak, cursorX, baseline, paint)
+        cursorX += paint.measureText(weak) + gap
+        for ((label, rawColor) in miniRadarLegendSteps) {
+            paint.color = blendRadarLegendColor(rawColor)
+            canvas.drawRect(cursorX, baseline - swatchH, cursorX + swatchW, baseline, paint)
+            cursorX += swatchW + 3f
+            paint.color = Color.WHITE
+            canvas.drawText(label, cursorX, baseline, paint)
+            cursorX += paint.measureText(label) + gap
+        }
+        canvas.drawText(strong, cursorX, baseline, paint)
         return result
     }
 

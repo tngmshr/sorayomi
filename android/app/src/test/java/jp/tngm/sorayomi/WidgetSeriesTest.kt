@@ -23,7 +23,11 @@ object WidgetSeriesTest {
         validatesDownloadsAndPreservesMatchingCachedValues()
         checksNotificationWindowsAndFreshness()
         selectsMiniRadarForecastsLikeWeb()
-        println("Kotlin: 気温、雨・雪、猫の表情、積算区間、日付またぎ、キャッシュ、通知時間帯、レーダー選択の全11項目に合格")
+        formatsTemperatureTicksRainAndCurrentLabel()
+        formatsRainTimelineScaleLabelsAndSummary()
+        formatsMiniRadarLabelsAndBlendedLegend()
+        computesFourDayPopSameAsWeb()
+        println("Kotlin: 気温、雨・雪、猫の表情、積算区間、日付またぎ、キャッシュ、通知時間帯、レーダー選択、表示補助ロジックの全15項目に合格")
     }
 
     private fun temperaturesUseTheSameClockForBothDays() {
@@ -76,7 +80,7 @@ object WidgetSeriesTest {
         val forecast = NativeForecast(data)
         val now = Instant.parse("2026-11-28T04:06:00Z")
         val anchor = checkNotNull(forecast.widgetTime())
-        check(forecast.widgetCurrent() == "13時05分現在：14.6℃")
+        check(forecast.widgetCurrent() == "予報 14.6℃（13:05）")
         check(forecast.widgetDays(now).let { it.size == 4 && it[1].rain.isNaN() && it[3].date.toString() == "2026-12-01" })
         check(forecast.widgetTemperatures(anchor).let { it.past[0]?.temperature == 12.1 && it.future[1]?.temperature == null })
         check(forecast.widgetRain(anchor).all { it == null })
@@ -256,5 +260,100 @@ object WidgetSeriesTest {
         check(withPartial.take(4) == listOf(forecast[0], forecast[1], partial, forecast[2]))
         check(withPartial.zipWithNext().all { (a, b) -> b.validTime.epochSecond - a.validTime.epochSecond in 1L..3600L })
         check(useMiniRadar(220f, 105f) && !useMiniRadar(219f, 130f) && !useMiniRadar(300f, 70f))
+    }
+
+    private fun formatsTemperatureTicksRainAndCurrentLabel() {
+        check(temperatureAxisTicks(8.7, 12.9) == listOf(15.0, 11.0, 7.0))
+        check(temperatureAxisTicks(8.2, 11.8) == listOf(13.0, 10.0, 7.0))
+        check(formatHourRain(null) == null && formatHourRain(0.49) == null)
+        check(formatHourRain(0.5) == "1mm" && formatHourRain(2.6) == "3mm")
+        val data = response()
+        val hourly = data.getJSONObject("hourly")
+        hourly.getJSONArray("rain").put(1, 0.8)
+        hourly.getJSONArray("showers").put(1, 0.7)
+        val forecast = NativeForecast(data)
+        val series = forecast.widgetTemperatures(LocalDateTime.parse("2026-12-01T23:30"))
+        check(series.future[1]?.rain == 1.5)
+    }
+
+    private fun formatsRainTimelineScaleLabelsAndSummary() {
+        val dryScale = rainTimelineScale(0.0)
+        check(dryScale == RainTimelineScale(2.0, listOf(1.0, 2.0)))
+        val midScale = rainTimelineScale(1.5)
+        check(midScale == RainTimelineScale(2.0, listOf(1.0, 2.0)))
+        check(rainTimelineScale(2.5) == RainTimelineScale(4.0, listOf(2.0, 4.0)))
+        check(formatRainRate(1.5) == "1.5mm/h" && formatRainRate(12.3) == "12mm/h")
+        check(formatScaleTick(1.0) == "1" && formatScaleTick(0.5) == "0.5")
+
+        val now = LocalDateTime.parse("2026-12-01T22:15")
+        check(rainTimelineAxisLabels(now, includeMid = true) == listOf(0 to "22時", 120 to "0時", 480 to "6時", 840 to "12時"))
+        check(rainTimelineAxisLabels(now, includeMid = false) == listOf(0 to "22時", 120 to "0時", 840 to "12時"))
+
+        val upcoming = rainTimeline(
+            now,
+            mapOf(now.plusMinutes(45).withMinute(0).plusMinutes(60) to 0.375),
+            emptyMap(),
+            wetNow = false,
+        )
+        check(upcoming.timelineSummary() == "23時ごろから雨（最大 1.5mm/h）")
+        val dry = rainTimeline(
+            now,
+            emptyMap(),
+            (0L..15L).associate { now.truncatedTo(java.time.temporal.ChronoUnit.HOURS).plusHours(it) to 0.0 },
+            wetNow = false,
+        )
+        check(dry.timelineSummary() == "この先14時間 雨の予報なし")
+    }
+
+    private fun formatsMiniRadarLabelsAndBlendedLegend() {
+        val current = RadarFrame("20261208131500", "20261208131500",
+            Instant.parse("2026-12-08T13:15:00Z"), Instant.parse("2026-12-08T13:15:00Z"), "none")
+        val f1 = RadarFrame("20261208131500", "20261208150000",
+            Instant.parse("2026-12-08T13:15:00Z"), Instant.parse("2026-12-08T15:00:00Z"), "immed")
+        val f3 = RadarFrame("20261208131500", "20261208170000",
+            Instant.parse("2026-12-08T13:15:00Z"), Instant.parse("2026-12-08T17:00:00Z"), "immed")
+        check(miniRadarPanelLabels(current, listOf(f1, f3)) == listOf("今 22:15", "1時間後 23時台", "3時間後 1時台"))
+        val blended = blendRadarLegendColor(0xFF218CFF.toInt(), alpha = 172, base = 0xFFF5F5F5.toInt())
+        check((blended ushr 24) == 0xFF)
+        check(((blended ushr 16) and 0xFF) in 90..115)
+        check((blended and 0xFF) == 252)
+    }
+
+    private fun computesFourDayPopSameAsWeb() {
+        val day = "2026-12-11"
+        val dayStart = LocalDateTime.parse("${day}T00:00")
+        val times = (0L..25L).map { dayStart.plusHours(it).toString() }
+        val probs = (0..25).map { idx ->
+            when (idx) {
+                0 -> 80 // 前日23時台（Open-Meteo daily.precipitation_probability_max に含まれ得る）
+                14 -> 77 // 当日13時台
+                25 -> 95 // 翌日0時台
+                else -> 20
+            }
+        }
+        val hourly = JSONObject()
+            .put("time", JSONArray(times))
+            .put("temperature_2m", JSONArray(List(times.size) { 10.0 }))
+            .put("weather_code", JSONArray(List(times.size) { 1 }))
+            .put("is_day", JSONArray(List(times.size) { 1 }))
+            .put("rain", JSONArray(List(times.size) { 0.0 }))
+            .put("showers", JSONArray(List(times.size) { 0.0 }))
+            .put("snowfall", JSONArray(List(times.size) { 0.0 }))
+            .put("precipitation_probability", JSONArray(probs))
+        val daily = JSONObject()
+            .put("time", JSONArray(listOf(day, "2026-12-12")))
+            .put("weather_code", JSONArray(listOf(3, 1)))
+            .put("temperature_2m_max", JSONArray(listOf(15.0, 16.0)))
+            .put("temperature_2m_min", JSONArray(listOf(5.0, 6.0)))
+            .put("precipitation_probability_max", JSONArray(listOf(80, 95)))
+        val root = JSONObject()
+            .put("timezone", "Asia/Tokyo")
+            .put("current", JSONObject().put("time", "${day}T09:00").put("temperature_2m", 11.0).put("weather_code", 3))
+            .put("hourly", hourly)
+            .put("daily", daily)
+        val forecast = NativeForecast(root)
+        val days = forecast.widgetDays(Instant.parse("2026-12-11T00:00:00Z"))
+        check(days[0].rain == 77.0)
+        check(days[1].rain == 95.0) // 24時間揃わない日は daily 値を使う
     }
 }

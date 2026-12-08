@@ -299,6 +299,7 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 :is(.hrow, .hhead) > span:nth-child(n+3) { text-align: right; }
 
 .week { display: grid; gap: 8px; }
+.week-guide, .week-reliability { margin: 0 0 6px; line-height: 1.4; }
 .week-card { min-width: 0; background: var(--card); border-radius: 12px; }
 .wrow {
   display: grid; grid-template-columns: 3.1em 2em minmax(0, 1fr) auto .8em; align-items: center; gap: 8px;
@@ -311,13 +312,21 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .wrow .i { font-size: 1.8rem; }
 .wrow .w { font-size: .88rem; }
 .wrow .w small { display: block; color: var(--rain); }
-.wrow .reliability {
-  display: inline-block; min-width: 1.65em; padding: 0 4px; margin-left: 3px;
+.nowrap { white-space: nowrap; }
+.reliability {
+  display: inline-block; min-width: 1.65em; padding: 0 4px;
   border-radius: 5px; background: var(--accent-soft); color: var(--accent); text-align: center; font-weight: 700;
 }
-.wrow .tmp { text-align: right; white-space: nowrap; }
+.wrow .reliability { margin-left: 3px; }
+.week-reliability .reliability { margin: 0 2px 0 4px; font-size: .75rem; }
+.wrow .tmp {
+  display: inline-grid; grid-template-columns: auto auto; column-gap: 6px; align-items: end;
+  text-align: right; white-space: nowrap;
+}
+.wrow .tmp-col { display: grid; justify-items: end; line-height: 1.1; }
+.wrow .tmp-label { font-size: .65rem; font-weight: 400; color: var(--sub); }
 .wrow .tmp .hi { color: var(--hot); font-weight: 700; font-size: 1.1rem; }
-.wrow .tmp .lo { color: var(--cold); margin-left: 6px; }
+.wrow .tmp .lo { color: var(--cold); margin-left: 0; }
 .week-chevron {
   width: 8px; height: 8px; justify-self: center; color: var(--sub);
   border-bottom: 2px solid; border-right: 2px solid; transform: rotate(45deg);
@@ -325,6 +334,10 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 .wrow[aria-expanded="true"] .week-chevron { transform: rotate(225deg); }
 .bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--line); position: relative; }
 .bar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, var(--cold), var(--hot)); }
+.bar-bounds {
+  grid-column: 1 / -1; display: flex; justify-content: space-between; margin-top: -5px;
+  font-size: .68rem; line-height: 1.1; color: var(--sub); font-variant-numeric: tabular-nums;
+}
 .week-detail { margin: 0 14px; padding: 10px 0 12px; border-top: 1px solid var(--line); }
 .week-slots {
   display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px;

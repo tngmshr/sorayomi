@@ -517,3 +517,45 @@ test('サービスワーカーはアプリ本体の5xxとオフラインで保�
   assert.equal((await request(scope)).type, 'error');
   assert.equal(request('https://api.open-meteo.com/v1/forecast'), undefined);
 });
+
+test('地点名とラベルが同じ語なら重複させず、7日間タブに説明・単位・最高最低ラベルを出す', () => {
+  const { context, element, run } = loadApp();
+  assert.equal(run("displayPlace({ name: '自宅', label: '自宅' })"), '🏠 自宅');
+  assert.equal(run("displayPlace({ name: '自宅 ', label: ' 自宅' })"), '🏠 自宅');
+  assert.equal(run("displayPlace({ name: '別荘', label: '別荘' })"), '📌 別荘');
+  assert.equal(run("displayPlace({ name: '東京駅', label: '職場' })"), '🏢 職場（東京駅）');
+  assert.equal(run("displayPlace({ name: '東京駅', label: '' })"), '東京駅');
+  assert.equal(run("displayPlace({ name: '現在地', label: '', geo: true })"), '📍 現在地');
+
+  const d1 = '2026-12-08', d2 = '2026-12-09';
+  const start = Date.parse(`${d1}T00:00Z`);
+  const times = Array.from({ length: 49 }, (_, i) => local(start + i * hour));
+  context.daily = {
+    time: [d1, d2], weather_code: [61, 1],
+    temperature_2m_max: [14, 21], temperature_2m_min: [6, 11],
+    precipitation_probability_max: [80, 10], precipitation_sum: [10.4, 0],
+    sunrise: [`${d1}T06:38`, `${d2}T06:39`], sunset: [`${d1}T16:28`, `${d2}T16:28`],
+    wind_speed_10m_max: [4.2, 3.1], uv_index_max: [2.5, 3.0],
+  };
+  context.hourly = {
+    time: times,
+    temperature_2m: Array(times.length).fill(12),
+    precipitation_probability: times.map((_, i) => (i >= 1 && i <= 24 ? 77 : 10)),
+    rain: Array(times.length).fill(0), showers: Array(times.length).fill(0),
+    snowfall: Array(times.length).fill(0), weather_code: Array(times.length).fill(1),
+    is_day: Array(times.length).fill(1),
+  };
+  run(`state.jmaForecast = { reliabilities: { '${d2}': 'B' } }; renderWeek(daily, hourly, 0);`);
+  const html = element('weekList').innerHTML;
+  assert.match(html, /<small class="tmp-label" aria-hidden="true">最高<\/small><span class="hi">14°<\/span>/);
+  assert.match(html, /<small class="tmp-label" aria-hidden="true">最低<\/small><span class="lo">6°<\/span>/);
+  assert.match(html, /<span class="nowrap">降水確率 77%<\/span>・<span class="nowrap">10\.4mm<\/span>/);
+  assert.equal((html.match(/class="bar-bounds"/g) || []).length, 1);
+  assert.match(html, /class="bar-bounds" aria-hidden="true"><span>6°<\/span><span>21°<\/span>/);
+  assert.equal(element('weekGuide').hidden, false);
+  assert.match(element('weekGuide').textContent, /6°〜21°/);
+  assert.equal(element('weekReliability').hidden, false);
+
+  run('state.jmaForecast = { reliabilities: {} }; renderWeek(daily, hourly, 0);');
+  assert.equal(element('weekReliability').hidden, true);
+});

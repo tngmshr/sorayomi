@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.9.1';
+const VERSION = '1.10.0';
 const STALE_MS = 10 * 60 * 1000;
 const FORECAST_AGE_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -659,6 +659,7 @@ function renderForecast() {
     $('hourlyAccumulation').hidden = true;
     $('hourlyList').replaceChildren();
     $('weekList').replaceChildren();
+    $('weekGuide').hidden = true;
     $('weekReliability').hidden = true;
     return;
   }
@@ -1100,20 +1101,29 @@ function renderWeek(d, h, today) {
     const start = Date.parse(date + 'T00:00:00Z');
     const probability = dayPrecipitationMaximum(hourlyPeriods(h, start, start + 24 * HOUR_MS), start, d.precipitation_probability_max[i]);
     const summary = `${label} ${t.m}月${t.d}日、${ww.label}、最高${r0(d.temperature_2m_max[i])}度、最低${r0(d.temperature_2m_min[i])}度、1日の最大降水確率 ${percent(probability)}`;
+    const mmText = !Number.isFinite(mm) ? '・<span class="nowrap">降水量 —</span>'
+      : mm >= 0.1 ? `・<span class="nowrap">${r1(mm)}mm</span>` : '';
+    const reliabilityBadge = ['A', 'B', 'C'].includes(grade)
+      ? ` <span class="reliability" aria-label="気象庁の信頼度 ${grade}">${grade}</span>` : '';
+    const bounds = i === today && Number.isFinite(tmin) && Number.isFinite(tmax)
+      ? `<span class="bar-bounds" aria-hidden="true"><span>${r0(tmin)}°</span><span>${r0(tmax)}°</span></span>` : '';
     wk += `<article class="week-card">
       <button type="button" class="wrow" data-date="${date}" aria-label="${esc(summary)}" aria-expanded="${open}" aria-controls="${id}">
         <span class="d ${cls}">${label}<small>${t.m}/${t.d}</small></span>
         <span class="i" aria-hidden="true">${ww.icon}</span>
-        <span class="w">${ww.label}<small>1日の最大 ${percent(probability)}${!Number.isFinite(mm) ? ' ・ 降水量 —' : mm >= 0.1 ? ` ・ ${r1(mm)}mm` : ''}
-          ${['A', 'B', 'C'].includes(grade) ? `<span class="reliability" aria-label="気象庁の信頼度 ${grade}">${grade}</span>` : ''}</small></span>
-        <span class="tmp"><span class="hi">${r0(d.temperature_2m_max[i])}°</span><span class="lo">${r0(d.temperature_2m_min[i])}°</span></span>
+        <span class="w">${ww.label}<small><span class="nowrap">降水確率 ${percent(probability)}</span>${mmText}${reliabilityBadge}</small></span>
+        <span class="tmp"><span class="tmp-col"><small class="tmp-label" aria-hidden="true">最高</small><span class="hi">${r0(d.temperature_2m_max[i])}°</span></span><span class="tmp-col"><small class="tmp-label" aria-hidden="true">最低</small><span class="lo">${r0(d.temperature_2m_min[i])}°</span></span></span>
         <span class="week-chevron" aria-hidden="true"></span>
-        <span class="bar" aria-hidden="true">${Number.isFinite(left) && Number.isFinite(width) ? `<i style="left:${left.toFixed(1)}%;width:${Math.min(100 - left, Math.max(2, width)).toFixed(1)}%"></i>` : ''}</span>
+        <span class="bar" aria-hidden="true">${Number.isFinite(left) && Number.isFinite(width) ? `<i style="left:${left.toFixed(1)}%;width:${Math.min(100 - left, Math.max(2, width)).toFixed(1)}%"></i>` : ''}</span>${bounds}
       </button>
       <div id="${id}" class="week-detail"${open ? '' : ' hidden'}>${weekDetail(d, h, i)}</div>
     </article>`;
   }
   list.innerHTML = wk;
+  const guide = $('weekGuide');
+  const hasRange = Boolean(wk) && Number.isFinite(tmin) && Number.isFinite(tmax);
+  guide.textContent = hasRange ? `バー：7日間の気温の幅（${r0(tmin)}°〜${r0(tmax)}°）のなかで、その日の最低〜最高の位置（左ほど寒い）` : '';
+  guide.hidden = !hasRange;
   $('weekReliability').hidden = !hasReliability;
 }
 
@@ -1656,8 +1666,11 @@ function validCoordinates(p) {
 }
 
 function displayPlace(p) {
-  if (!p.label) return (p.geo ? '📍 ' : '') + p.name;
-  return `${PLACE_LABELS.get(p.label) ?? '📌'} ${p.label}（${p.name}）`;
+  const name = (p.name ?? '').trim();
+  const label = (p.label ?? '').trim();
+  if (!label) return (p.geo ? '📍 ' : '') + name;
+  const icon = PLACE_LABELS.get(label) ?? '📌';
+  return label === name ? `${icon} ${label}` : `${icon} ${label}（${name}）`;
 }
 
 function startupPlaceId() {
