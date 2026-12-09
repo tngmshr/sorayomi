@@ -11,6 +11,15 @@
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="そらよみ">
+<script>
+// 配色と文字の大きさは描画前に当てる（一瞬ほかの配色が見えるのを防ぐ）
+try {
+  var pref = function (k, d) { var v = localStorage.getItem('sorayomi:' + k); return v ? JSON.parse(v) : d; };
+  var theme = pref('theme', 'light'), root = document.documentElement;
+  if (theme !== 'auto') root.dataset.theme = theme;
+  if (pref('textSize', 'normal') === 'large') root.dataset.text = 'large';
+} catch (e) {}
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -178,7 +187,7 @@
 
   <footer class="credits">
     <details>
-      <summary>アプリについて <span id="appVersion" class="version">v1.10.0</span></summary>
+      <summary>アプリについて <span id="appVersion" class="version">v1.11.0</span></summary>
       <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図: <a href="https://tile.openstreetmap.jp/" target="_blank" rel="noopener">OSM Japan</a>・<a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>・<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>（予備は国土地理院）／ 地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
       <p>各提供元のデータをそらよみで編集・加工し、見通しの要約や地図の重ね合わせなどに使っています。防災の判断は気象庁・自治体の発表で確認してください。</p>
       <p>地点の登録情報は端末内に保存します。取得時は地点の座標を Open-Meteo と国土地理院に送信します。地図や雨雲画像の取得時は表示範囲のタイル番号を OSM Japan・国土地理院・気象庁の該当する配信先に送信します。</p>
@@ -199,7 +208,25 @@
     <h2 id="settingsTitle">設定</h2>
     <button id="settingsClose" type="button" class="icon-btn" aria-label="閉じる">✕</button>
   </div>
-  <div class="android-weather-form"><label><input id="showCat" type="checkbox" checked> 猫を表示する</label></div>
+  <div class="android-weather-form settings-form">
+    <h3 class="settings-sub">見え方</h3>
+    <label>配色 <select id="themeSelect">
+      <option value="light">明るい（標準）</option>
+      <option value="contrast">見やすさ重視（白地にくっきり）</option>
+      <option value="dark">暗い</option>
+      <option value="auto">端末の設定に合わせる</option>
+    </select></label>
+    <label><input id="largeText" type="checkbox"> 文字を大きくする</label>
+    <label><input id="showCat" type="checkbox" checked> 猫を表示する</label>
+    <h3 class="settings-sub">現在地</h3>
+    <label>取り直す <select id="geoMode">
+      <option value="open">開くたび</option>
+      <option value="hour">1時間たったら</option>
+      <option value="manual">更新ボタンを押したときだけ</option>
+    </select></label>
+    <p class="note">位置情報の確認が出るのは、現在地を取り直すときだけです。</p>
+    <p id="geoHelpIos" class="note" hidden>iPhone で毎回確認されるときは、iPhone の「設定」→「アプリ」→「Safari」→「位置情報」を「許可」にすると出なくなります（ホーム画面に追加して使っている場合も同じです）。</p>
+  </div>
   <button type="button" id="androidSettingsFromGeneral" class="small-btn" aria-haspopup="dialog" hidden>通知とウィジェット</button>
 </dialog>
 

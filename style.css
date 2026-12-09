@@ -41,6 +41,19 @@
   --prob: #c2a7ff; --accent-ink: #0f141c;
   color-scheme: dark;
 }
+/* 見やすさ重視: 白地に黒い文字、補助の文字も濃く、区切り線をはっきり */
+:root[data-theme="contrast"] {
+  --bg: #ffffff; --card: #ffffff; --text: #000000; --sub: #2b3340; --line: #7d8899;
+  --accent: #0046b8; --accent-soft: #dbe7fb; --rain: #0046b8; --hot: #a81c00; --cold: #0046b8;
+  --prob: #4a2391; --accent-ink: #fff;
+  color-scheme: light;
+}
+:root[data-theme="contrast"] body { font-weight: 500; }
+:root[data-theme="contrast"] .now-card { background: #0d3f8f; }
+:root[data-theme="contrast"] .now-card.night { background: #173a80; }
+:root[data-theme="contrast"] :is(.cell, .chart-card, .jma-card, .life-card, .week-card, .amedas, .warning-summary) { border: 1.5px solid var(--line); }
+/* 文字を大きく（rem で指定した文字がすべて約1.15倍になる） */
+:root[data-text="large"] { font-size: 115%; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -48,7 +61,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1.5;
   -webkit-text-size-adjust: 100%;
   padding-bottom: calc(var(--tab-h) + env(safe-area-inset-bottom));
@@ -530,3 +543,9 @@ button:disabled { cursor: default; opacity: .45; }
 @media (min-width: 700px) {
   .grid { grid-template-columns: repeat(6, 1fr); }
 }
+
+.settings-form select { font: inherit; min-height: 40px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); max-width: 100%; }
+.settings-form label:has(select) { justify-content: space-between; flex-wrap: wrap; }
+.settings-sub { font-size: .85rem; color: var(--sub); margin: 12px 0 2px; font-weight: 600; }
+.settings-sub:first-child { margin-top: 0; }
+.settings-form .note { margin: 2px 0 6px; }

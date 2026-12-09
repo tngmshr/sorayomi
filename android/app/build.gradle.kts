@@ -29,8 +29,8 @@ android {
         applicationId = "jp.tngm.sorayomi"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11000
-        versionName = "1.10.0"
+        versionCode = 11100
+        versionName = "1.11.0"
     }
 
     val releaseSigning = if (keyFile.isFile) {

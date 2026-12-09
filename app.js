@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.10.0';
+const VERSION = '1.11.0';
 const STALE_MS = 10 * 60 * 1000;
 const FORECAST_AGE_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -1576,7 +1576,7 @@ async function refresh(force = false, locate = true) {
   if (!state.forecast) showMessage('<div class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>');
   $('refreshBtn').classList.add('spin');
   try {
-    if (p.geo && locate) await getPosition().then((pos) => {
+    if (p.geo && (locate === 'auto' ? autoLocateDue(p) : locate)) await getPosition().then((pos) => {
       if (!isCurrent()) return;
       const moved = setGeoCoordinates(p, pos);
       if (moved) applyPlaceCache(p);
@@ -1615,12 +1615,55 @@ function refreshVisibleWeather() {
   if (sources.length) return refreshSources(place, sources, true);
 }
 
+/* ---------- 見え方と現在地の設定 ---------- */
+const THEMES = ['light', 'contrast', 'dark', 'auto'];
+const THEME_COLORS = { light: '#2f6fd6', contrast: '#0046b8', dark: '#0f141c' };
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const GEO_MODES = ['open', 'hour', 'manual'];
+const GEO_HOUR_MS = 60 * 60 * 1000;
+function themeSetting() {
+  const t = store.get('theme', 'light');
+  return THEMES.includes(t) ? t : 'light';
+}
+function applyTheme() {
+  const t = themeSetting(), root = document.documentElement;
+  if (t === 'auto') delete root.dataset.theme; else root.dataset.theme = t;
+  if (store.get('textSize', 'normal') === 'large') root.dataset.text = 'large'; else delete root.dataset.text;
+  const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? THEME_COLORS.dark : THEME_COLORS[t] || THEME_COLORS.light);
+}
+// iPhone は Web アプリが位置情報を求めるたびに確認を出しやすいので、既定は「更新ボタンを押したときだけ」。
+function geoMode() {
+  const m = store.get('geoMode', IS_IOS ? 'manual' : 'open');
+  return GEO_MODES.includes(m) ? m : 'open';
+}
+// 自動の更新（起動・画面復帰・回線復帰）で現在地を取り直すか。更新ボタンや「現在地を使う」は常に取り直す。
+function autoLocateDue(p) {
+  if (!validCoordinates(p)) return true;
+  const mode = geoMode();
+  if (mode === 'open') return true;
+  if (mode === 'manual') return false;
+  return Date.now() - (store.get('geoAt', 0) || 0) >= GEO_HOUR_MS;
+}
+function setupDisplaySettings() {
+  const theme = $('themeSelect'), large = $('largeText'), geo = $('geoMode');
+  theme.value = themeSetting();
+  large.checked = store.get('textSize', 'normal') === 'large';
+  geo.value = geoMode();
+  $('geoHelpIos').hidden = !IS_IOS || Boolean(ANDROID);
+  theme.addEventListener('change', () => { store.set('theme', theme.value); applyTheme(); radar.map?.invalidateSize?.(); });
+  large.addEventListener('change', () => { store.set('textSize', large.checked ? 'large' : 'normal'); applyTheme(); radar.map?.invalidateSize?.(); });
+  geo.addEventListener('change', () => store.set('geoMode', geo.value));
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+  applyTheme();
+}
+
 function getPosition() {
   // まず低精度（電池にやさしい）で試し、取れなければ GPS を使う高精度でもう一度試す。
   // 電波の弱い場所や、ネットワーク位置が使えない端末では低精度だけだと時間切れになる。
   const once = (opts) => new Promise((resolve, reject) => {
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
+      (pos) => { store.set('geoAt', Date.now()); resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude }); },
       (err) => reject(err),
       opts
     );
@@ -2741,6 +2784,7 @@ function boot() {
     renderWeatherCat();
     ANDROID?.setShowCat?.(catSetting.checked);
   });
+  setupDisplaySettings();
   $('settingsBtn').addEventListener('click', () => $('settingsDlg').showModal());
   $('settingsClose').addEventListener('click', () => $('settingsDlg').close());
   const radarOptions = $('radarOptions');
@@ -2855,7 +2899,7 @@ function boot() {
     if (document.visibilityState === 'visible') {
       syncAndroidPlace();
       updateForecastClock();
-      refresh(false);
+      refresh(false, 'auto');
       refreshVisibleWeather();
       if (state.view === 'radar') radar.activate();
     } else radar.deactivate();
@@ -2883,7 +2927,7 @@ function boot() {
   });
   window.addEventListener('online', () => {
     syncAndroidPlace();
-    refresh(true);
+    refresh(true, 'auto');
     if (state.view === 'radar') {
       if (radar.map) {
         radar.show(radar.idx);
@@ -2910,7 +2954,7 @@ function boot() {
   applyPlaceCache(currentPlace());
   setView(['now', 'hourly', 'week', 'radar'].includes(state.view) ? state.view : 'now');
   checkPlaceImport();
-  refresh(true);
+  refresh(true, 'auto');
   if (typhoonRoot !== TYPHOON_DATA && !validCoordinates(currentPlace())) refreshSources(currentPlace(), ['typhoons'], true);
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
