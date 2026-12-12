@@ -13,6 +13,9 @@ internal fun shouldRefreshRadar(now: Long, fetched: Long, force: Boolean, failed
 internal fun isWidgetStale(now: Long, fetched: Long): Boolean =
     fetched > 0 && (now < fetched || now - fetched > Duration.ofHours(2).toMillis())
 
+internal fun isForecastOlderThan(now: Long, fetched: Long, maxAgeMs: Long): Boolean =
+    fetched <= 0L || now < fetched || now - fetched >= maxAgeMs
+
 internal fun rainSentKey(placeKey: String) = "rainSent:$placeKey"
 
 internal fun rainCooldownPassed(now: Long, sent: Long): Boolean =

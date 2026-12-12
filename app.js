@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const STALE_MS = 10 * 60 * 1000;
 const FORECAST_AGE_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -2658,6 +2658,12 @@ function renderAndroidSettings() {
     blocked: '端末の通知：端末の設定で無効になっています',
   }[settings.permission];
   $('notificationSystemSettings').hidden = !blockedChannels.length && !['denied', 'blocked'].includes(settings.permission);
+  if (ANDROID.isBatteryOptimizationIgnored) {
+    const ignored = ANDROID.isBatteryOptimizationIgnored();
+    $('batteryOptimizationStatus').textContent = ignored
+      ? '電池の最適化：制限なし（更新が安定します）'
+      : '電池の最適化を外すと更新が安定します。';
+  }
 }
 
 function isNewerVersion(tag, installed) {
@@ -2726,6 +2732,10 @@ function bootAndroid() {
     renderAndroidSettings();
   });
   $('notificationSystemSettings').addEventListener('click', () => ANDROID.openNotificationSettings());
+  if (ANDROID.openBatteryOptimizationSettings) {
+    $('batteryOptimizationSection').hidden = false;
+    $('batteryOptimizationSettings').addEventListener('click', () => ANDROID.openBatteryOptimizationSettings());
+  }
   $('widgetUpdate').addEventListener('click', () => {
     $('widgetUpdateStatus').textContent = {
       queued: 'ウィジェットの更新を依頼しました。',

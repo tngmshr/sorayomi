@@ -10,6 +10,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.roundToInt
@@ -59,7 +60,16 @@ internal class NativeForecast(val data: JSONObject) {
 
     fun widgetTime(): LocalDateTime? = parseTime(current.optString("time"))
 
-    fun widgetCurrent(): String? {
+    fun widgetCurrent(now: Instant? = null): String? {
+        if (now != null) {
+            val local = localTime(now)
+            if (isCurrentStaleFor(local)) {
+                val hourTime = local.truncatedTo(ChronoUnit.HOURS)
+                val index = hourlyIndexAt(hourTime)
+                val temp = index?.let { hourly.number("temperature_2m", it).takeIf(Double::isFinite) }
+                if (temp != null) return "予報 ${String.format(Locale.JAPAN, "%.1f", temp)}℃（${hourTime.format(widgetClock)}）"
+            }
+        }
         val time = widgetTime() ?: return null
         val temperature = current.optDouble("temperature_2m").takeIf(Double::isFinite) ?: return null
         return "予報 ${String.format(Locale.JAPAN, "%.1f", temperature)}℃（${time.format(widgetClock)}）"
@@ -77,11 +87,13 @@ internal class NativeForecast(val data: JSONObject) {
     }
 
     fun widgetTemperatures(anchor: LocalDateTime): TemperatureSeries = temperatureSeries(hourly.timed { index ->
+        val pop = hourly.number("precipitation_probability", index)
+            .takeIf { it.isFinite() && it in 0.0..100.0 }?.roundToInt()
         WidgetHour(hourly.number("temperature_2m", index).takeIf(Double::isFinite),
-            precipitationWeatherCode(hourly.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
-                hourly.number("rain", index), hourly.number("showers", index), hourly.number("snowfall", index)),
+            hourlyWeatherCode(index),
             hourly.optJSONArray("is_day")?.optInt(index, 1) != 0,
-            rainAmount(hourly.number("rain", index), hourly.number("showers", index)))
+            rainAmount(hourly.number("rain", index), hourly.number("showers", index)),
+            pop)
     }, anchor)
 
     private fun rainSeries(section: JSONObject?) = section?.timed { index ->
@@ -108,8 +120,20 @@ internal class NativeForecast(val data: JSONObject) {
     fun smallWeather(now: Instant): SmallWeather {
         val local = localTime(now)
         val probability = remainingProbability(local, local.toLocalDate().toString())
-        return SmallWeather(degrees(current.optDouble("temperature_2m")),
-            if (probability.isFinite()) "${probability.roundToInt()}%" else "—",
+        val popText = if (probability.isFinite()) "${probability.roundToInt()}%" else "—"
+        if (isCurrentStaleFor(local)) {
+            val index = hourlyIndexAt(local.truncatedTo(ChronoUnit.HOURS))
+            if (index != null) {
+                val temp = hourly.number("temperature_2m", index).takeIf(Double::isFinite)
+                if (temp != null) {
+                    return SmallWeather(
+                        degrees(temp), popText,
+                        hourlyWeatherCode(index), hourly.optJSONArray("is_day")?.optInt(index, 1) != 0,
+                    )
+                }
+            }
+        }
+        return SmallWeather(degrees(current.optDouble("temperature_2m")), popText,
             currentWeatherCode(), current.optInt("is_day", 1) != 0)
     }
 
@@ -124,6 +148,19 @@ internal class NativeForecast(val data: JSONObject) {
     fun widgetWeatherKnown(): Boolean = current.optInt("weather_code", -1) >= 0
 
     private fun JSONObject.number(key: String, index: Int) = optJSONArray(key)?.optDouble(index) ?: Double.NaN
+
+    private fun hourlyIndexAt(time: LocalDateTime): Int? {
+        val times = hourly.optJSONArray("time") ?: return null
+        return (0 until times.length()).firstOrNull { parseTime(times.optString(it)) == time }
+    }
+
+    private fun isCurrentStaleFor(local: LocalDateTime): Boolean =
+        widgetTime()?.let { !local.isBefore(it.plusMinutes(45)) } == true
+
+    private fun hourlyWeatherCode(index: Int) = precipitationWeatherCode(
+        hourly.optJSONArray("weather_code")?.optInt(index, -1) ?: -1,
+        hourly.number("rain", index), hourly.number("showers", index), hourly.number("snowfall", index)
+    )
 
     private fun currentWeatherCode() = precipitationWeatherCode(current.optInt("weather_code", -1),
         current.optDouble("rain"), current.optDouble("showers"), current.optDouble("snowfall"))

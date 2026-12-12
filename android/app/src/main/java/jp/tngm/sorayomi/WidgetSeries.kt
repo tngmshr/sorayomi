@@ -7,12 +7,14 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal data class WidgetHour(
     val temperature: Double?,
     val code: Int,
     val daylight: Boolean,
     val rain: Double? = null,
+    val precipitationProbability: Int? = null,
 )
 
 internal data class TemperatureSeries(
@@ -21,6 +23,7 @@ internal data class TemperatureSeries(
     val past: List<WidgetHour?>,
     val highest: IndexedValue<Double>?,
     val lowest: IndexedValue<Double>?,
+    val now: LocalDateTime = start,
 )
 
 internal fun temperatureSeries(hours: Map<LocalDateTime, WidgetHour>, now: LocalDateTime): TemperatureSeries {
@@ -30,18 +33,56 @@ internal fun temperatureSeries(hours: Map<LocalDateTime, WidgetHour>, now: Local
     val valid = future.mapIndexedNotNull { index, hour ->
         hour?.temperature?.takeIf(Double::isFinite)?.let { IndexedValue(index, it) }
     }
-    return TemperatureSeries(start, future, past, valid.maxByOrNull { it.value }, valid.minByOrNull { it.value })
+    return TemperatureSeries(start, future, past, valid.maxByOrNull { it.value }, valid.minByOrNull { it.value }, now)
 }
 
 internal fun temperatureAxisTicks(minTemp: Double, maxTemp: Double): List<Double> {
-    val bottom = floor(minTemp - 1.0)
-    var top = ceil(maxTemp + 1.0)
-    if ((top - bottom).roundToInt() % 2 != 0) top += 1.0
-    return listOf(top, (top + bottom) / 2.0, bottom)
+    val safeMin = minOf(minTemp, maxTemp).takeIf(Double::isFinite) ?: 0.0
+    val safeMax = maxOf(minTemp, maxTemp).takeIf(Double::isFinite) ?: 0.0
+    val lowBound = minOf(0.0, safeMin)
+    val highBound = maxOf(0.0, safeMax)
+    fun rangeFor(step: Double): Triple<Double, Double, Int> {
+        val bottom = floor(lowBound / step) * step
+        var top = ceil(highBound / step) * step
+        if (top == bottom) top += step
+        val count = ((top - bottom) / step).roundToInt() + 1
+        return Triple(bottom, top, count)
+    }
+    var chosenStep = 10.0
+    var chosen = rangeFor(10.0)
+    for (step in listOf(2.0, 5.0, 10.0)) {
+        val candidate = rangeFor(step)
+        if (candidate.third <= 5) {
+            chosenStep = step
+            chosen = candidate
+            break
+        }
+    }
+    if (chosen.third > 7) {
+        chosenStep = 20.0
+        chosen = rangeFor(20.0)
+    }
+    val (bottom, _, count) = chosen
+    return (count - 1 downTo 0).map { index ->
+        val value = bottom + index * chosenStep
+        if (value == 0.0) 0.0 else value
+    }
 }
 
 internal fun formatHourRain(mm: Double?): String? =
     mm?.takeIf { it.isFinite() && it >= 0.5 }?.let { "${it.roundToInt()}mm" }
+
+internal fun formatHourProbability(pop: Int?): String? =
+    pop?.takeIf { it in 0..100 }?.let { "$it%" }
+
+internal fun widgetPerImageMaxPixels(uniqueSizes: Int, perImageCap: Int = 350_000, totalCap: Int = 700_000): Int =
+    minOf(perImageCap, totalCap / uniqueSizes.coerceAtLeast(1))
+
+internal fun widgetBitmapScale(density: Float, width: Int, height: Int, maxPixels: Int, quality: Float): Float {
+    val target = (density * quality).coerceAtLeast(0.5f)
+    val cap = maxOf(16_000f, maxPixels * quality * quality)
+    return minOf(target, sqrt(cap / maxOf(1, width * height)))
+}
 
 internal fun dayPrecipitationMaximum(
     hourlyProbabilities: Map<LocalDateTime, Double>,

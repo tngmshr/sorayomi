@@ -7,6 +7,8 @@
     <color name="widget_high">#A72D43</color>
     <color name="widget_low">#155BA5</color>
     <color name="widget_grid">#CACFE8</color>
+    <color name="widget_zero_line">#7A85B5</color>
+    <color name="widget_subzero">#1E457ED3</color>
     <color name="widget_rain_dry">#DCE2F7</color>
     <color name="widget_rain_light">#94BDEC</color>
     <color name="widget_rain_medium">#457ED3</color>

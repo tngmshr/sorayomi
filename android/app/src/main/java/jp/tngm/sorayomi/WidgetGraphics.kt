@@ -6,14 +6,13 @@ import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.SizeF
+import java.time.temporal.ChronoUnit
 import java.util.Locale
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 internal enum class WidgetIcon(val image: Int) {
     SUN(R.drawable.widget_sun), PARTLY(R.drawable.widget_partly), CLOUD(R.drawable.widget_cloud),
@@ -33,14 +32,28 @@ internal fun widgetIcon(code: Int, daylight: Boolean = true): WidgetIcon = when 
 }
 
 internal object WidgetGraphics {
-    fun temperature(context: Context, size: SizeF, series: TemperatureSeries): Bitmap {
+    const val DEFAULT_MAX_PIXELS = 350_000
+
+    fun temperature(
+        context: Context,
+        size: SizeF,
+        series: TemperatureSeries,
+        quality: Float = 1f,
+        maxPixels: Int = DEFAULT_MAX_PIXELS,
+    ): Bitmap {
         val width = (size.width - 16).roundToInt().coerceAtLeast(128)
         val height = (size.height - 40).roundToInt().coerceAtLeast(36)
-        return bitmap(context, width, height, 48_000) { canvas ->
+        return bitmap(context, width, height, maxPixels, quality) { canvas ->
+            val textColor = context.getColor(R.color.widget_text)
             val muted = context.getColor(R.color.widget_muted)
             val accent = context.getColor(R.color.widget_border)
             val rainColor = context.getColor(R.color.widget_rain_medium)
-            val text = textPaint(muted, 9f)
+            val axisSize = if (height < 76) 9.5f else 10.5f
+            val valueSize = if (height < 76) 9f else 10f
+            val subSize = 9f
+            val axisPaint = textPaint(muted, axisSize)
+            val valuePaint = textPaint(textColor, valueSize)
+            val subPaint = textPaint(muted, subSize)
             val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeCap = Paint.Cap.ROUND
@@ -50,43 +63,79 @@ internal object WidgetGraphics {
             val ticks = temperatureAxisTicks(values.minOrNull() ?: 0.0, values.maxOrNull() ?: 0.0)
             val topValue = ticks.first()
             val bottomValue = ticks.last()
-            val high = series.highest
-            val low = series.lowest
-            val guides = listOfNotNull(high?.let { it to R.color.widget_high },
-                low?.takeIf { it.value != high?.value }?.let { it to R.color.widget_low })
-            val guideLabels = guides.map { (point, color) ->
-                val prefix = if (color == R.color.widget_high) "最高 " else "最低 "
-                Triple(point, color, prefix + String.format(Locale.JAPAN, "%.1f℃", point.value))
-            }
             val step = if (width >= 235) 3 else 6
-            val showIcons = height >= 68
-            val showRain = showIcons && height >= 90 && (0..24 step step).any { formatHourRain(series.future[it]?.rain) != null }
-            val showLegend = height >= 82 && width >= 175
-            val top = 5f
-            val bottom = height - (if (showIcons) 26f else 13f) - (if (showRain) 9f else 0f) - (if (showLegend) 12f else 0f)
-            val leftMargin = ticks.maxOf { text.measureText("${it.roundToInt()}°") } + 4f
-            val left = maxOf(18f, leftMargin)
-            val rightMargin = maxOf(54f, guideLabels.maxOfOrNull { text.measureText(it.third) + 7f } ?: 54f)
-            val right = (width - rightMargin).coerceAtLeast(left + 60f)
+            val top = 15f
+            val timeRowH = 13f
+            val minPlotH = 42f
+            var rem = height - top - minPlotH - timeRowH
+            val iconRowH = 15f
+            val popRowH = 11f
+            val rainRowH = 10f
+            val legendRowH = 12f
+            val showIcons = rem >= iconRowH
+            if (showIcons) rem -= iconRowH
+            val hasPop = (0..24 step step).any { formatHourProbability(series.future[it]?.precipitationProbability) != null }
+            val showPop = showIcons && hasPop && rem >= popRowH
+            if (showPop) rem -= popRowH
+            val hasRain = (0..24 step step).any { formatHourRain(series.future[it]?.rain) != null }
+            val showRain = showIcons && hasRain && rem >= rainRowH
+            if (showRain) rem -= rainRowH
+            val showLegend = width >= 175 && rem >= legendRowH
+            val bottom = (height - timeRowH - (if (showIcons) iconRowH else 0f) -
+                (if (showPop) popRowH else 0f) - (if (showRain) rainRowH else 0f) -
+                (if (showLegend) legendRowH else 0f)).coerceAtLeast(top + 16f)
+            val left = maxOf(24f, ticks.maxOf { axisPaint.measureText("${it.roundToInt()}°") } + 5f)
+            val right = (width - 14f).coerceAtLeast(left + 60f)
             fun x(index: Int) = left + (right - left) * index / 24f
             fun y(value: Double) = bottom - ((value - bottomValue) / (topValue - bottomValue)).toFloat() * (bottom - top)
 
-            stroke.color = context.getColor(R.color.widget_grid)
-            stroke.strokeWidth = 0.8f
-            text.color = muted
-            text.textAlign = Paint.Align.RIGHT
+            // 0℃ 未満の範囲をごく薄い青の帯で示す。
+            if (bottomValue < 0.0) {
+                val subzeroTop = y(0.0).coerceIn(top, bottom)
+                if (bottom > subzeroTop) {
+                    val band = Paint().apply { color = context.getColor(R.color.widget_subzero) }
+                    canvas.drawRect(left, subzeroTop, right, bottom, band)
+                }
+            }
+
+            axisPaint.textAlign = Paint.Align.RIGHT
             for (tick in ticks) {
                 val line = y(tick)
+                val isZero = tick == 0.0
+                stroke.color = context.getColor(if (isZero) R.color.widget_zero_line else R.color.widget_grid)
+                stroke.strokeWidth = if (isZero) 1.4f else 0.75f
+                stroke.pathEffect = null
                 canvas.drawLine(left, line, right, line, stroke)
-                canvas.drawText("${tick.roundToInt()}°", left - 3f, (line + 3f).coerceIn(9f, bottom), text)
+                axisPaint.color = if (isZero) textColor else muted
+                axisPaint.typeface = Typeface.create("sans-serif", if (isZero) Typeface.BOLD else Typeface.NORMAL)
+                canvas.drawText("${tick.roundToInt()}°", left - 3f, (line + axisSize * 0.35f).coerceIn(top + 2f, bottom), axisPaint)
             }
+
+            val placedLabels = mutableListOf<RectF>()
+            val nowMinutes = ChronoUnit.MINUTES.between(series.start, series.now).coerceIn(0L, 60L)
+            val nowX = left + (right - left) * (nowMinutes / 60f) / 24f
+            stroke.color = accent
+            stroke.alpha = 165
+            stroke.strokeWidth = 1.1f
+            stroke.pathEffect = DashPathEffect(floatArrayOf(2.5f, 2.5f), 0f)
+            canvas.drawLine(nowX, top, nowX, bottom, stroke)
+            stroke.alpha = 255
+
+            valuePaint.color = accent
+            valuePaint.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            valuePaint.textAlign = Paint.Align.LEFT
+            val nowWidth = valuePaint.measureText("今")
+            val nowLabelX = minOf(nowX + 3f, width - nowWidth - 2f)
+            val nowBaseline = top - 3f
+            canvas.drawText("今", nowLabelX, nowBaseline, valuePaint)
+            placedLabels += RectF(nowLabelX - 2f, nowBaseline - valueSize, nowLabelX + nowWidth + 2f, nowBaseline + 2f)
 
             fun line(hours: List<WidgetHour?>, past: Boolean) {
                 val path = Path()
                 var connected = false
                 stroke.color = if (past) muted else accent
-                stroke.strokeWidth = if (past) 1.45f else 2.05f
-                stroke.pathEffect = if (past) DashPathEffect(floatArrayOf(1f, 3f), 0f) else null
+                stroke.strokeWidth = if (past) 1.5f else 2.4f
+                stroke.pathEffect = if (past) DashPathEffect(floatArrayOf(2.5f, 3.5f), 0f) else null
                 hours.forEachIndexed { index, sample ->
                     val temperature = sample?.temperature?.takeIf(Double::isFinite)
                     if (temperature == null) connected = false
@@ -100,82 +149,158 @@ internal object WidgetGraphics {
                 val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = stroke.color }
                 hours.forEachIndexed { index, sample ->
                     val value = sample?.temperature?.takeIf(Double::isFinite) ?: return@forEachIndexed
-                    if (hours.getOrNull(index - 1)?.temperature == null && hours.getOrNull(index + 1)?.temperature == null) {
-                        canvas.drawCircle(x(index), y(value), 1.4f, dot)
+                    val isolated = hours.getOrNull(index - 1)?.temperature == null && hours.getOrNull(index + 1)?.temperature == null
+                    if (isolated || (!past && index % step == 0)) {
+                        canvas.drawCircle(x(index), y(value), if (isolated) 1.6f else 2.2f, dot)
                     }
                 }
             }
 
-            for ((point, color, _) in guideLabels) {
-                stroke.color = context.getColor(color)
-                canvas.drawLine(left, y(point.value), right, y(point.value), stroke)
-            }
             line(series.past, true)
             line(series.future, false)
 
-            val maxHighY = if (guideLabels.size > 1) bottom - 10f else bottom
-            val highLabelY = high?.let { (y(it.value) + 3f).coerceIn(9f, maxHighY) } ?: 0f
-            for ((point, color, label) in guideLabels) {
-                text.color = context.getColor(color)
-                text.textAlign = Paint.Align.LEFT
-                val baseline = if (color == R.color.widget_low) max(highLabelY + 10f, y(point.value) + 3f).coerceAtMost(bottom) else highLabelY
-                canvas.drawCircle(x(point.index), y(point.value), 2.6f, text)
-                canvas.drawText(label, right + 4f, baseline, text)
+            fun centeredRect(cx: Float, baseline: Float, textWidth: Float, textHeight: Float): RectF =
+                RectF(cx - textWidth / 2f - 2f, baseline - textHeight, cx + textWidth / 2f + 2f, baseline + 2f)
+
+            fun canPlace(rect: RectF): Boolean =
+                placedLabels.none { RectF.intersects(it, rect) }
+
+            fun placePointLabel(
+                px: Float,
+                py: Float,
+                label: String,
+                color: Int,
+                bold: Boolean,
+                preferAbove: Boolean,
+                force: Boolean,
+            ) {
+                valuePaint.color = color
+                valuePaint.typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
+                valuePaint.textAlign = Paint.Align.CENTER
+                val w = valuePaint.measureText(label)
+                val cx = px.coerceIn(left + w / 2f, width - 2f - w / 2f)
+                val aboveBase = py - 5.5f
+                val belowBase = py + valueSize + 2f
+                val candidates = if (preferAbove) listOf(aboveBase, belowBase) else listOf(belowBase, aboveBase)
+                val chosen = candidates.firstOrNull { base ->
+                    base >= valueSize + 1f && base <= bottom + 1f && canPlace(centeredRect(cx, base, w, valueSize))
+                } ?: if (force) candidates.first().coerceIn(valueSize + 1f, bottom + 1f) else return
+                canvas.drawText(label, cx, chosen, valuePaint)
+                placedLabels += centeredRect(cx, chosen, w, valueSize)
             }
 
-            text.color = muted
-            text.textAlign = Paint.Align.CENTER
-            val iconSize = minOf(14, (width - 51) / 9)
+            val high = series.highest
+            val low = series.lowest?.takeIf { it.value != high?.value }
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            if (high != null) {
+                val hx = x(high.index)
+                val hy = y(high.value)
+                val highColor = context.getColor(R.color.widget_high)
+                dotPaint.color = highColor
+                canvas.drawCircle(hx, hy, 3.2f, dotPaint)
+                placePointLabel(
+                    hx, hy,
+                    "最高 ${String.format(Locale.JAPAN, "%.1f°", high.value)}",
+                    highColor, bold = true, preferAbove = true, force = true,
+                )
+            }
+            if (low != null) {
+                val lx = x(low.index)
+                val ly = y(low.value)
+                val lowColor = context.getColor(R.color.widget_low)
+                dotPaint.color = lowColor
+                canvas.drawCircle(lx, ly, 3.2f, dotPaint)
+                placePointLabel(
+                    lx, ly,
+                    "最低 ${String.format(Locale.JAPAN, "%.1f°", low.value)}",
+                    lowColor, bold = true, preferAbove = false, force = true,
+                )
+            }
+
+            for (index in 0..24 step step) {
+                if (index == high?.index || index == low?.index) continue
+                val temp = series.future[index]?.temperature?.takeIf(Double::isFinite) ?: continue
+                placePointLabel(
+                    x(index), y(temp),
+                    "${temp.roundToInt()}°",
+                    textColor, bold = false, preferAbove = true, force = false,
+                )
+            }
+
+            axisPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            axisPaint.color = muted
+            axisPaint.textAlign = Paint.Align.CENTER
+            subPaint.textAlign = Paint.Align.CENTER
+            val iconSize = minOf(14, (width - 30) / 9)
             for (index in 0..24 step step) {
                 val sample = series.future[index]
                 val middle = x(index)
-                canvas.drawText("${series.start.plusHours(index.toLong()).hour}時", middle, bottom + 10f, text)
+                val timeLabel = "${series.start.plusHours(index.toLong()).hour}時"
+                val timeW = axisPaint.measureText(timeLabel)
+                val timeX = middle.coerceIn(left + timeW / 2f, width - 2f - timeW / 2f)
+                canvas.drawText(timeLabel, timeX, bottom + 11f, axisPaint)
                 if (!showIcons) continue
                 val icon = widgetIcon(sample?.code ?: -1, sample?.daylight ?: true)
+                val iconTop = bottom.roundToInt() + 13
                 context.getDrawable(icon.image)?.apply {
-                    val x = middle.roundToInt() - iconSize / 2
-                    val y = bottom.roundToInt() + 12
-                    setBounds(x, y, x + iconSize, y + iconSize)
+                    val ix = middle.roundToInt() - iconSize / 2
+                    setBounds(ix, iconTop, ix + iconSize, iconTop + iconSize)
                     draw(canvas)
+                }
+                var subBaseline = iconTop + iconSize + 10f
+                if (showPop) {
+                    formatHourProbability(sample?.precipitationProbability)?.let { popLabel ->
+                        val popVal = sample?.precipitationProbability ?: 0
+                        subPaint.color = if (popVal >= 50) rainColor else muted
+                        val popW = subPaint.measureText(popLabel)
+                        canvas.drawText(popLabel, middle.coerceIn(left + popW / 2f, width - 2f - popW / 2f), subBaseline, subPaint)
+                    }
+                    subBaseline += popRowH
                 }
                 if (showRain) {
                     formatHourRain(sample?.rain)?.let { rainLabel ->
-                        text.color = rainColor
-                        text.textSize = 8f
-                        canvas.drawText(rainLabel, middle, bottom + 12f + iconSize + 8f, text)
-                        text.textSize = 9f
-                        text.color = muted
+                        subPaint.color = rainColor
+                        val rainW = subPaint.measureText(rainLabel)
+                        canvas.drawText(rainLabel, middle.coerceIn(left + rainW / 2f, width - 2f - rainW / 2f), subBaseline, subPaint)
                     }
                 }
             }
 
             if (!showLegend) return@bitmap
-            text.textAlign = Paint.Align.LEFT
+            subPaint.color = muted
+            subPaint.textAlign = Paint.Align.LEFT
             val legend = listOf("今後24時間" to accent, "過去24時間" to muted)
-            val legendWidth = legend.sumOf { (text.measureText(it.first) + 30).toDouble() }.toFloat() - 8
+            val legendWidth = legend.sumOf { (subPaint.measureText(it.first) + 30).toDouble() }.toFloat() - 8
             var legendX = (width - legendWidth) / 2
             val legendY = height - 2f
             for ((label, color) in legend) {
                 stroke.color = color
                 stroke.strokeWidth = 1.6f
-                stroke.pathEffect = if (label == "過去24時間") DashPathEffect(floatArrayOf(1f, 3f), 0f) else null
+                stroke.pathEffect = if (label == "過去24時間") DashPathEffect(floatArrayOf(2f, 3f), 0f) else null
                 canvas.drawLine(legendX, legendY - 3, legendX + 16f, legendY - 3, stroke)
-                canvas.drawText(label, legendX + 20f, legendY, text)
-                legendX += text.measureText(label) + 30f
+                canvas.drawText(label, legendX + 20f, legendY, subPaint)
+                legendX += subPaint.measureText(label) + 30f
             }
         }
     }
 
-    fun rain(context: Context, widgetWidth: Int, period: List<Double?>, hasMap: Boolean): Bitmap {
+    fun rain(
+        context: Context,
+        widgetWidth: Int,
+        period: List<Double?>,
+        hasMap: Boolean,
+        quality: Float = 1f,
+        maxPixels: Int = DEFAULT_MAX_PIXELS,
+    ): Bitmap {
         val width = (if (hasMap) (widgetWidth - 15) / 2 - 6 else widgetWidth - 16).coerceIn(90, 640)
-        return bitmap(context, width, 47, 32_000) { canvas ->
-            val text = textPaint(context.getColor(R.color.widget_muted), 9f)
+        return bitmap(context, width, 47, maxPixels, quality) { canvas ->
+            val text = textPaint(context.getColor(R.color.widget_muted), 10f)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             val names = listOf("−1h", "現在", "+1h", "+2h", "+3h")
             val left = 3f
             val span = width - left * 2
-            val bandTop = 13f
-            val bandBottom = if (hasMap) 29f else 32f
+            val bandTop = 14f
+            val bandBottom = if (hasMap) 30f else 33f
             val cell = span / period.size
             val anyWet = period.any { it != null && it >= 0.1 }
             val caption = when {
@@ -185,7 +310,7 @@ internal object WidgetGraphics {
                 period.any { it == null } -> "一部の時間帯は欠測"
                 else -> "雨なし"
             }
-            canvas.drawText(caption, left, 9f, text)
+            canvas.drawText(caption, left, 10.5f, text)
             period.forEachIndexed { index, intensity ->
                 val x = left + index * cell
                 paint.color = context.getColor(when {
@@ -198,10 +323,12 @@ internal object WidgetGraphics {
                 canvas.drawRect(x, bandTop, x + cell, bandBottom, paint)
                 if (intensity == null) {
                     paint.color = text.color
+                    paint.strokeWidth = 1.0f
                     canvas.drawLine(x + 1f, bandBottom - 2, x + cell - 1f, bandTop + 2, paint)
                 }
             }
             paint.color = text.color
+            paint.strokeWidth = 1.0f
             for ((index, label) in names.withIndex()) {
                 val x = left + span * index / 4f
                 canvas.drawLine(x, if (index == 1) bandTop else bandBottom, x, bandBottom + 3, paint)
@@ -210,17 +337,25 @@ internal object WidgetGraphics {
                     4 -> Paint.Align.RIGHT
                     else -> Paint.Align.CENTER
                 }
-                canvas.drawText(label, x, 44f, text)
+                canvas.drawText(label, x, 44.5f, text)
             }
         }
     }
 
-    fun rainTimeline(context: Context, chartWidth: Int, chartHeight: Int, timeline: RainTimeline): Bitmap {
+    fun rainTimeline(
+        context: Context,
+        chartWidth: Int,
+        chartHeight: Int,
+        timeline: RainTimeline,
+        quality: Float = 1f,
+        maxPixels: Int = DEFAULT_MAX_PIXELS,
+    ): Bitmap {
         val width = chartWidth.coerceAtLeast(128)
         val height = chartHeight.coerceAtLeast(19)
-        return bitmap(context, width, height, 48_000) { canvas ->
+        return bitmap(context, width, height, maxPixels, quality) { canvas ->
             val muted = context.getColor(R.color.widget_muted)
-            val text = textPaint(muted, 9f)
+            val labelSize = if (height >= 42) 10.5f else 9.5f
+            val text = textPaint(muted, labelSize)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             val wet = context.getColor(R.color.widget_rain_medium)
             val grid = context.getColor(R.color.widget_grid)
@@ -228,16 +363,16 @@ internal object WidgetGraphics {
             val scale = rainTimelineScale(maxRate)
             val showYAxis = height >= 30
             val showHeader = height >= 36
-            val top = if (showHeader) 10f else 2f
-            val baseline = height - 12f
-            val leftMargin = if (!showYAxis) 2f else maxOf(22f, text.measureText("${formatScaleTick(scale.top)}mm/h") + 4f)
+            val top = if (showHeader) 12f else 2f
+            val baseline = height - 13.5f
+            val leftMargin = if (!showYAxis) 2f else maxOf(24f, text.measureText("${formatScaleTick(scale.top)}mm/h") + 5f)
             val available = (width - leftMargin - 4f).coerceAtLeast(60f)
             val divider = available * 0.39f
             fun position(minute: Int): Float = leftMargin + if (minute <= 120) divider * minute / 120f
                 else divider + (available - divider) * (minute - 120) / 720f
 
             paint.color = grid
-            paint.strokeWidth = 0.8f
+            paint.strokeWidth = 1.0f
             canvas.drawLine(leftMargin, baseline, width - 2f, baseline, paint)
             canvas.drawLine(position(120), top, position(120), baseline, paint)
 
@@ -247,10 +382,13 @@ internal object WidgetGraphics {
                 val ty = (baseline - (tick / scale.top).toFloat() * (baseline - top)).coerceIn(top, baseline)
                 canvas.drawLine(leftMargin, ty, width - 2f, ty, paint)
                 val label = if (tick == scale.top) "${formatScaleTick(tick)}mm/h" else formatScaleTick(tick)
-                canvas.drawText(label, leftMargin - 3f, max(top + 7f, ty + 3f), text)
+                canvas.drawText(label, leftMargin - 3f, max(top + 8f, ty + 3.5f), text)
             }
             if (showHeader && maxRate != null && maxRate >= 0.05) {
-                canvas.drawText("最大 ${formatRainRate(maxRate)}", width - 2f, 8f, text)
+                val boldText = textPaint(context.getColor(R.color.widget_text), labelSize, bold = true).apply {
+                    textAlign = Paint.Align.RIGHT
+                }
+                canvas.drawText("最大 ${formatRainRate(maxRate)}", width - 2f, 9.5f, boldText)
             }
 
             for (bar in timeline.bars) {
@@ -269,7 +407,7 @@ internal object WidgetGraphics {
             }
             if (maxRate != null && maxRate < 0.05 && timeline.bars.all { it.rate != null } && baseline - top >= 14f) {
                 text.textAlign = Paint.Align.CENTER
-                canvas.drawText("雨の予報なし", leftMargin + available / 2f, (top + baseline) / 2f + 3f, text)
+                canvas.drawText("雨の予報なし", leftMargin + available / 2f, (top + baseline) / 2f + 3.5f, text)
             }
 
             val axisLabels = rainTimelineAxisLabels(timeline.now, includeMid = available >= 150f)
@@ -297,15 +435,26 @@ internal object WidgetGraphics {
         null -> "天気の情報がありません"
     }
 
-    private fun textPaint(color: Int, size: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private fun textPaint(color: Int, size: Float, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
         textSize = size
-        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
     }
 
-    private fun bitmap(context: Context, width: Int, height: Int, maxPixels: Int, draw: (Canvas) -> Unit): Bitmap {
-        val scale = minOf(context.resources.displayMetrics.density, sqrt(maxPixels.toFloat() / (width * height)))
-        val image = Bitmap.createBitmap(max(1, (width * scale).toInt()), max(1, (height * scale).toInt()), Bitmap.Config.ARGB_8888)
+    private fun bitmap(
+        context: Context,
+        width: Int,
+        height: Int,
+        maxPixels: Int,
+        quality: Float,
+        draw: (Canvas) -> Unit,
+    ): Bitmap {
+        val scale = widgetBitmapScale(context.resources.displayMetrics.density, width, height, maxPixels, quality)
+        val image = Bitmap.createBitmap(
+            max(1, (width * scale).roundToInt()),
+            max(1, (height * scale).roundToInt()),
+            Bitmap.Config.ARGB_8888,
+        )
         draw(Canvas(image).apply { scale(scale, scale) })
         return image
     }

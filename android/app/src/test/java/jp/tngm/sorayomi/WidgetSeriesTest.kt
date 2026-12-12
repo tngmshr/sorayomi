@@ -27,7 +27,9 @@ object WidgetSeriesTest {
         formatsRainTimelineScaleLabelsAndSummary()
         formatsMiniRadarLabelsAndBlendedLegend()
         computesFourDayPopSameAsWeb()
-        println("Kotlin: 気温、雨・雪、猫の表情、積算区間、日付またぎ、キャッシュ、通知時間帯、レーダー選択、表示補助ロジックの全15項目に合格")
+        usesHourlyForecastWhenCurrentIsStale()
+        checksForecastAgeAndBitmapScaling()
+        println("Kotlin: 気温、雨・雪、猫の表情、積算区間、日付またぎ、キャッシュ、通知時間帯、レーダー選択、表示補助ロジック、0℃軸・鮮度判定の全17項目に合格")
     }
 
     private fun temperaturesUseTheSameClockForBothDays() {
@@ -263,10 +265,18 @@ object WidgetSeriesTest {
     }
 
     private fun formatsTemperatureTicksRainAndCurrentLabel() {
-        check(temperatureAxisTicks(8.7, 12.9) == listOf(15.0, 11.0, 7.0))
-        check(temperatureAxisTicks(8.2, 11.8) == listOf(13.0, 10.0, 7.0))
+        check(temperatureAxisTicks(3.0, 12.0) == listOf(15.0, 10.0, 5.0, 0.0))
+        check(temperatureAxisTicks(1.0, 6.0) == listOf(6.0, 4.0, 2.0, 0.0))
+        check(temperatureAxisTicks(22.0, 35.0) == listOf(40.0, 30.0, 20.0, 10.0, 0.0))
+        check(temperatureAxisTicks(-3.0, 6.0) == listOf(10.0, 5.0, 0.0, -5.0))
+        check(temperatureAxisTicks(-1.5, 4.5) == listOf(6.0, 4.0, 2.0, 0.0, -2.0))
+        check(temperatureAxisTicks(-12.0, -2.0) == listOf(0.0, -5.0, -10.0, -15.0))
+        check(temperatureAxisTicks(-5.5, -1.0) == listOf(0.0, -2.0, -4.0, -6.0))
+        check(temperatureAxisTicks(0.0, 0.0) == listOf(2.0, 0.0))
         check(formatHourRain(null) == null && formatHourRain(0.49) == null)
         check(formatHourRain(0.5) == "1mm" && formatHourRain(2.6) == "3mm")
+        check(formatHourProbability(null) == null && formatHourProbability(-1) == null && formatHourProbability(101) == null)
+        check(formatHourProbability(0) == "0%" && formatHourProbability(80) == "80%")
         val data = response()
         val hourly = data.getJSONObject("hourly")
         hourly.getJSONArray("rain").put(1, 0.8)
@@ -274,6 +284,9 @@ object WidgetSeriesTest {
         val forecast = NativeForecast(data)
         val series = forecast.widgetTemperatures(LocalDateTime.parse("2026-12-01T23:30"))
         check(series.future[1]?.rain == 1.5)
+        check(series.future[0]?.precipitationProbability == 99)
+        check(series.future[1]?.precipitationProbability == 60)
+        check(series.now == LocalDateTime.parse("2026-12-01T23:30"))
     }
 
     private fun formatsRainTimelineScaleLabelsAndSummary() {
@@ -355,5 +368,44 @@ object WidgetSeriesTest {
         val days = forecast.widgetDays(Instant.parse("2026-12-11T00:00:00Z"))
         check(days[0].rain == 77.0)
         check(days[1].rain == 95.0) // 24時間揃わない日は daily 値を使う
+    }
+
+    private fun usesHourlyForecastWhenCurrentIsStale() {
+        val forecast = NativeForecast.downloaded(response())
+        val beforeCutoff = Instant.parse("2026-12-01T15:14:00Z") // JST 00:14（current 23:30 から 44分後）
+        check(forecast.smallWeather(beforeCutoff).temperature == "3°")
+        check(forecast.widgetCurrent(beforeCutoff) == "予報 3.0℃（23:30）")
+
+        val atCutoff = Instant.parse("2026-12-01T15:15:00Z") // JST 00:15（45分後）
+        check(forecast.smallWeather(atCutoff).temperature == "2°")
+        check(forecast.widgetCurrent(atCutoff) == "予報 2.0℃（00:00）")
+
+        val nextHour = Instant.parse("2026-12-01T16:00:00Z") // JST 01:00
+        check(forecast.smallWeather(nextHour).temperature == "1°")
+        check(forecast.widgetCurrent(nextHour) == "予報 1.0℃（01:00）")
+
+        val outOfRange = Instant.parse("2026-12-01T18:00:00Z") // JST 03:00（hourly 外）
+        check(forecast.smallWeather(outOfRange).temperature == "3°")
+        check(forecast.widgetCurrent(outOfRange) == "予報 3.0℃（23:30）")
+    }
+
+    private fun checksForecastAgeAndBitmapScaling() {
+        val now = 2_000_000L
+        val fifteenMin = 15 * 60 * 1000L
+        check(isForecastOlderThan(now, 0L, fifteenMin))
+        check(isForecastOlderThan(now, now + 1, fifteenMin))
+        check(isForecastOlderThan(now, now - fifteenMin, fifteenMin))
+        check(!isForecastOlderThan(now, now - fifteenMin + 1, fifteenMin))
+
+        check(widgetPerImageMaxPixels(1) == 350_000)
+        check(widgetPerImageMaxPixels(2) == 350_000)
+        check(widgetPerImageMaxPixels(4) == 175_000)
+
+        val fullScale = widgetBitmapScale(3.0f, 274, 114, 350_000, 1.0f)
+        check(fullScale == 3.0f)
+        val midScale = widgetBitmapScale(3.0f, 274, 114, 350_000, 0.6f)
+        check(midScale > 1.79f && midScale < 1.81f)
+        val fourSizeScale = widgetBitmapScale(3.0f, 300, 300, widgetPerImageMaxPixels(4), 1.0f)
+        check(300 * fourSizeScale * 300 * fourSizeScale <= 175_001f)
     }
 }

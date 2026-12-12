@@ -39,8 +39,16 @@ internal object WeatherWork {
         val settings = state.settings
         val hasPlace = state.place != null
         if ((hasPlace && settings.enabled) || AdvancedWidgets.targets(context).isNotEmpty()) {
-            manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE,
+            // 周期設定変更時の初回移行のみ UPDATE で作り直し、以降は KEEP で次回予定の先送りを防ぐ。
+            val policy = if (state.prefs.getInt("periodicVersion", 0) < 2) {
+                state.prefs.edit().putInt("periodicVersion", 2).apply()
+                ExistingPeriodicWorkPolicy.UPDATE
+            } else {
+                ExistingPeriodicWorkPolicy.KEEP
+            }
+            manager.enqueueUniquePeriodicWork(PERIODIC, policy,
                 PeriodicWorkRequestBuilder<WeatherWorker>(30, TimeUnit.MINUTES)
+                    .setConstraints(online)
                     .setInitialDelay(30, TimeUnit.MINUTES).build())
             if (refresh) enqueueRefresh(context)
         } else {
@@ -52,11 +60,12 @@ internal object WeatherWork {
     }
 
     fun enqueueRefresh(context: Context, widgetId: Int? = null, manual: Boolean = false) {
-        val request = OneTimeWorkRequestBuilder<WeatherWorker>()
+        val builder = OneTimeWorkRequestBuilder<WeatherWorker>()
             .setInputData(workDataOf(WIDGET_ID to (widgetId ?: -1), MANUAL to manual))
+        if (!manual) builder.setConstraints(online)
         val name = if (widgetId == null) IMMEDIATE else "$IMMEDIATE:$widgetId"
         val policy = if (manual || widgetId == null) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
-        WorkManager.getInstance(context).enqueueUniqueWork(name, policy, request.build())
+        WorkManager.getInstance(context).enqueueUniqueWork(name, policy, builder.build())
     }
 
     fun scheduleMorning(context: Context, state: WeatherState, afterRun: Boolean) {

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.PowerManager
 import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -33,6 +34,7 @@ import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.time.Duration
 
 class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
@@ -178,6 +180,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         updateNotificationPermission()
+        synchronized(WeatherState.lock) {
+            if (AdvancedWidgets.hasWidgets(this)) {
+                WeatherWork.configure(this)
+                if (AdvancedWidgets.hasStaleForecast(this, System.currentTimeMillis(), Duration.ofMinutes(15).toMillis())) {
+                    WeatherWork.enqueueRefresh(this)
+                }
+            }
+        }
     }
 
     private fun notificationPermissionState(): String {
@@ -382,6 +392,26 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            }
+        }
+
+        @JavascriptInterface
+        fun isBatteryOptimizationIgnored(): Boolean =
+            getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+
+        @JavascriptInterface
+        fun openBatteryOptimizationSettings() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(this@MainActivity, R.string.browser_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
 
