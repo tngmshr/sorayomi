@@ -272,7 +272,8 @@ object WidgetSeriesTest {
         // すべて負
         check(temperatureAxisTicks(-34.0, -25.0) == listOf(-25.0, -30.0, -35.0))
         check(temperatureAxisTicks(-12.0, -2.0) == listOf(0.0, -5.0, -10.0, -15.0))
-        check(temperatureAxisTicks(-14.0, -6.0) == listOf(0.0, -5.0, -10.0, -15.0))
+        check(temperatureAxisTicks(-14.0, -6.0) == listOf(-5.0, -10.0, -15.0))
+        check(temperatureAxisTicks(5.1, 14.3) == listOf(15.0, 10.0, 5.0))
         // 0 を跨ぐ
         check(temperatureAxisTicks(-3.0, 6.0) == listOf(10.0, 5.0, 0.0, -5.0))
         check(temperatureAxisTicks(-1.5, 4.5) == listOf(6.0, 4.0, 2.0, 0.0, -2.0))

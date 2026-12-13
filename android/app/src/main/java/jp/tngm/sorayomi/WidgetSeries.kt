@@ -59,15 +59,6 @@ internal fun temperatureAxisTicks(minTemp: Double, maxTemp: Double): List<Double
         if (extendUp) top += chosenStep else bottom -= chosenStep
         count++
     }
-    if (count < 5) {
-        if (bottom > 0.0 && bottom <= chosenStep) {
-            bottom = 0.0
-            count++
-        } else if (top < 0.0 && -top <= chosenStep) {
-            top = 0.0
-            count++
-        }
-    }
     return (count - 1 downTo 0).map { index ->
         val value = bottom + index * chosenStep
         if (value == 0.0) 0.0 else value
