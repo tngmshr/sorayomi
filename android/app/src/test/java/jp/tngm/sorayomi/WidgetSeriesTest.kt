@@ -265,14 +265,23 @@ object WidgetSeriesTest {
     }
 
     private fun formatsTemperatureTicksRainAndCurrentLabel() {
+        // すべて正
         check(temperatureAxisTicks(3.0, 12.0) == listOf(15.0, 10.0, 5.0, 0.0))
-        check(temperatureAxisTicks(1.0, 6.0) == listOf(6.0, 4.0, 2.0, 0.0))
-        check(temperatureAxisTicks(22.0, 35.0) == listOf(40.0, 30.0, 20.0, 10.0, 0.0))
+        check(temperatureAxisTicks(25.0, 34.0) == listOf(35.0, 30.0, 25.0))
+        check(temperatureAxisTicks(26.0, 29.0) == listOf(30.0, 28.0, 26.0))
+        // すべて負
+        check(temperatureAxisTicks(-34.0, -25.0) == listOf(-25.0, -30.0, -35.0))
+        check(temperatureAxisTicks(-12.0, -2.0) == listOf(0.0, -5.0, -10.0, -15.0))
+        check(temperatureAxisTicks(-14.0, -6.0) == listOf(0.0, -5.0, -10.0, -15.0))
+        // 0 を跨ぐ
         check(temperatureAxisTicks(-3.0, 6.0) == listOf(10.0, 5.0, 0.0, -5.0))
         check(temperatureAxisTicks(-1.5, 4.5) == listOf(6.0, 4.0, 2.0, 0.0, -2.0))
-        check(temperatureAxisTicks(-12.0, -2.0) == listOf(0.0, -5.0, -10.0, -15.0))
-        check(temperatureAxisTicks(-5.5, -1.0) == listOf(0.0, -2.0, -4.0, -6.0))
-        check(temperatureAxisTicks(0.0, 0.0) == listOf(2.0, 0.0))
+        // 幅が狭い
+        check(temperatureAxisTicks(18.0, 19.0) == listOf(20.0, 18.0, 16.0))
+        check(temperatureAxisTicks(0.0, 0.0) == listOf(4.0, 2.0, 0.0))
+        // 幅が広い（30℃以上）
+        check(temperatureAxisTicks(-5.0, 30.0) == listOf(40.0, 20.0, 0.0, -20.0))
+        check(temperatureAxisTicks(0.0, 32.0) == listOf(40.0, 20.0, 0.0))
         check(formatHourRain(null) == null && formatHourRain(0.49) == null)
         check(formatHourRain(0.5) == "1mm" && formatHourRain(2.6) == "3mm")
         check(formatHourProbability(null) == null && formatHourProbability(-1) == null && formatHourProbability(101) == null)

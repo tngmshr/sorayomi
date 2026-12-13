@@ -39,30 +39,35 @@ internal fun temperatureSeries(hours: Map<LocalDateTime, WidgetHour>, now: Local
 internal fun temperatureAxisTicks(minTemp: Double, maxTemp: Double): List<Double> {
     val safeMin = minOf(minTemp, maxTemp).takeIf(Double::isFinite) ?: 0.0
     val safeMax = maxOf(minTemp, maxTemp).takeIf(Double::isFinite) ?: 0.0
-    val lowBound = minOf(0.0, safeMin)
-    val highBound = maxOf(0.0, safeMax)
-    fun rangeFor(step: Double): Triple<Double, Double, Int> {
-        val bottom = floor(lowBound / step) * step
-        var top = ceil(highBound / step) * step
-        if (top == bottom) top += step
-        val count = ((top - bottom) / step).roundToInt() + 1
-        return Triple(bottom, top, count)
+    fun countFor(step: Double, low: Double, high: Double): Int {
+        val bottom = floor(low / step) * step
+        val top = ceil(high / step) * step
+        return ((top - bottom) / step).roundToInt() + 1
     }
-    var chosenStep = 10.0
-    var chosen = rangeFor(10.0)
-    for (step in listOf(2.0, 5.0, 10.0)) {
-        val candidate = rangeFor(step)
-        if (candidate.third <= 5) {
-            chosenStep = step
-            chosen = candidate
-            break
+    val chosenStep = listOf(2.0, 5.0, 10.0, 20.0).firstOrNull { step ->
+        countFor(step, safeMin - 0.5, safeMax + 0.5) <= 5
+    } ?: 20.0
+    var bottom = floor(safeMin / chosenStep) * chosenStep
+    var top = ceil(safeMax / chosenStep) * chosenStep
+    var count = ((top - bottom) / chosenStep).roundToInt() + 1
+    while (count < 3) {
+        val extendUp = when {
+            safeMin >= 0.0 && bottom == 0.0 -> true
+            safeMax <= 0.0 && top == 0.0 -> false
+            else -> (top - safeMax) < (safeMin - bottom)
+        }
+        if (extendUp) top += chosenStep else bottom -= chosenStep
+        count++
+    }
+    if (count < 5) {
+        if (bottom > 0.0 && bottom <= chosenStep) {
+            bottom = 0.0
+            count++
+        } else if (top < 0.0 && -top <= chosenStep) {
+            top = 0.0
+            count++
         }
     }
-    if (chosen.third > 7) {
-        chosenStep = 20.0
-        chosen = rangeFor(20.0)
-    }
-    val (bottom, _, count) = chosen
     return (count - 1 downTo 0).map { index ->
         val value = bottom + index * chosenStep
         if (value == 0.0) 0.0 else value
