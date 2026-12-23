@@ -3,6 +3,8 @@ dev-samples/*
 !dev-samples/test-rasrf.js
 !dev-samples/test-web.js
 !dev-samples/check-jma-forecast.js
+!dev-samples/mock-weather.js
+!dev-samples/check-browser.js
 key.properties
 *.jks
 *.keystore

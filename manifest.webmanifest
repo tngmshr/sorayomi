@@ -2,7 +2,7 @@
   "name": "そらよみ — 天気予報",
   "short_name": "そらよみ",
   "description": "登録不要・広告なしの天気予報。アメダスの観測、48時間の見通し、雨雲レーダー、気象庁の警報と台風情報。",
-  "version": "1.6.0",
+  "version": "1.13.0",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
@@ -10,8 +10,65 @@
   "background_color": "#f3f6fb",
   "theme_color": "#2f6fd6",
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
-    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "id": "./",
+  "categories": [
+    "weather",
+    "utilities"
+  ],
+  "shortcuts": [
+    {
+      "name": "雨雲レーダー",
+      "short_name": "雨雲",
+      "url": "./?view=radar",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "1時間ごとの天気",
+      "short_name": "1時間",
+      "url": "./?view=hourly",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "7日間の天気",
+      "short_name": "7日間",
+      "url": "./?view=week",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

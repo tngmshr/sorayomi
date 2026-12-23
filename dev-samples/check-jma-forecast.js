@@ -8,7 +8,7 @@ const radarForecast = require('../radar-forecast.js');
 
 const base = 'https://www.jma.go.jp/bosai';
 const context = vm.createContext({
-  radarForecast, window: {}, location: { hostname: '', hash: '' },
+  radarForecast, window: {}, navigator: { userAgent: '' }, location: { hostname: '', hash: '' },
 });
 const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 assert.match(app, /\nboot\(\);\s*$/);
