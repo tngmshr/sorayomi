@@ -39,6 +39,11 @@ const checks = {
     await page.locator('.leaflet-tile-loaded').first().waitFor();
     await page.locator('#radarPlay:enabled').waitFor();
     assert.equal(new URL(page.url()).search, '');
+    const opacities = () => page.locator('#map .leaflet-layer:not(.radar-base)').evaluateAll((list) => list.map((el) => el.style.opacity).filter((v) => v !== '0'));
+    assert.deepEqual(await opacities(), ['1']);
+    await page.locator('#radarOptions > summary').click();
+    await page.locator('#radarSeeThrough').check();
+    assert.deepEqual(await opacities(), ['0.6']);
     assert.ok(requests.some((url) => url.endsWith('/vendor/leaflet/leaflet.js')));
     assert.deepEqual([errors, unexpected], [[], []]);
     await context.close();

@@ -2642,8 +2642,9 @@ const radar = {
       }
       const online = navigator.onLine !== false;
       const layer = online ? this.layer(f) : this.layers[current];
-      // 凡例と同じ色に見えるよう不透明で重ねる（タイルは気象庁の配色そのまま）。
-      if (layer && layer.options.opacity !== 1) layer.setOpacity(1);
+      // 凡例と同じ色に見えるよう不透明で重ねる（タイルは気象庁の配色そのまま）。「地図を透かす」のときだけ薄くする。
+      const opacity = $('radarSeeThrough').checked ? 0.6 : 1;
+      if (layer && layer.options.opacity !== opacity) layer.setOpacity(opacity);
       if (online) for (const frame of nearby) this.layer(frame);
       this.showThunder();
     } else if (MOCK_RASRF) {
@@ -2964,6 +2965,12 @@ function boot() {
   restoreLegacyCache();
   $('appVersion').textContent = 'v' + VERSION;
   $('radarThunder').checked = false;
+  const seeThrough = $('radarSeeThrough');
+  seeThrough.checked = store.get('radarSeeThrough', false) === true;
+  seeThrough.addEventListener('change', () => {
+    store.set('radarSeeThrough', seeThrough.checked);
+    radar.show(radar.idx);
+  });
   const catSetting = $('showCat');
   catSetting.checked = store.get('showCat', true) !== false;
   ANDROID?.setShowCat?.(catSetting.checked);

@@ -126,6 +126,9 @@ try {
         <summary aria-label="地図の表示設定" title="表示設定">⋯</summary>
         <div class="radar-options-panel">
           <div class="thunder-controls">
+            <label><input id="radarSeeThrough" type="checkbox" autocomplete="off"> 地図を透かす</label>
+          </div>
+          <div class="thunder-controls">
             <label><input id="radarThunder" type="checkbox" autocomplete="off"> 雷を重ねる</label>
             <span id="thunderTime" class="note" role="status"></span>
             <button id="thunderRetry" type="button" class="small-btn" data-retry="thunder" aria-label="雷データの取得を再試行" hidden>再試行</button>
@@ -134,6 +137,7 @@ try {
             <span>雷の活動度</span><span><i style="background:#faf500"></i>1</span><span><i style="background:#ff9900"></i>2</span><span><i style="background:#ff2800"></i>3</span><span><i style="background:#b40068"></i>4</span>
           </div>
           <p class="note">過去1時間から最大15時間先までの雨雲（1時間より先は1時間ごとの予想）</p>
+          <a class="source-link" href="https://www.jma.go.jp/bosai/risk/" target="_blank" rel="noopener">土砂・浸水・洪水の危険度（気象庁キキクル）</a>
         </div>
       </details>
       <div class="radar-zoom" role="group" aria-label="地図の操作">
