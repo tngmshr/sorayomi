@@ -360,7 +360,8 @@ test('表示中の予報は鮮度と日付で更新し、通信失敗後の再�
   setNow(midnight - 1);
   run(`
     state.places = [tokyo]; state.forecast = f;
-    state.fetchedAt = state.jmaFetchedAt = sourceAttempts.amedas = Date.now();
+    state.fetchedAt = state.jmaFetchedAt = Date.now();
+    for (const source of WEATHER_SOURCES) if (!['forecast', 'jmaForecast'].includes(source)) sourceAttempts[source] = Date.now();
     let calls = [];
     refreshSources = async (place, sources) => {
       calls.push(sources.join(','));
@@ -391,11 +392,11 @@ test('表示中の予報は鮮度と日付で更新し、通信失敗後の再�
   assert.equal(run('calls.length'), 1);
   setNow(midnight + 10 * minute);
   await run('refreshVisibleWeather()');
-  assert.equal(run('calls[1]'), 'forecast,jmaForecast,amedas');
+  assert.equal(run('calls[1]'), 'forecast,jmaForecast,warnings,amedas');
   run('state.fetchedAt = state.jmaFetchedAt = Date.now()');
   setNow(midnight + 39 * minute);
   await run('refreshVisibleWeather()');
-  assert.equal(run('calls[2]'), 'amedas');
+  assert.equal(run('calls[2]'), 'warnings,amedas,pm25,typhoons');
   setNow(midnight + 40 * minute);
   await run('refreshVisibleWeather()');
   assert.equal(run('calls[3]'), 'forecast,jmaForecast');

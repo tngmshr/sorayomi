@@ -204,6 +204,8 @@ internal data class RainTimeline(
             return if (start == "いま") "いま雪の予報" else "${start}雪"
         }
         if (period.none { it.rate != null }) return "雨量データなし"
+        // 棒グラフには出る弱い雨を「予報なし」と言い切らない。
+        if (peak != null) return "この先${hours}時間 ごく弱い雨$peakText"
         if (period.any { it.rate == null }) return "一部の時間帯は雨量データなし"
         return "この先${hours}時間 雨の予報なし"
     }

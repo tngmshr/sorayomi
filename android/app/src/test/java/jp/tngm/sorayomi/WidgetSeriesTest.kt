@@ -326,6 +326,8 @@ object WidgetSeriesTest {
             wetNow = false,
         )
         check(dry.timelineSummary() == "この先14時間 雨の予報なし")
+        val faint = RainTimeline(now, listOf(RainBar(0, 15, 0.2, true, now), RainBar(15, 840, null, false, now)), wetNow = false)
+        check(faint.timelineSummary() == "この先14時間 ごく弱い雨（最大 0.2mm/h）")
     }
 
     private fun formatsMiniRadarLabelsAndBlendedLegend() {
@@ -336,6 +338,8 @@ object WidgetSeriesTest {
         val f3 = RadarFrame("20261208131500", "20261208170000",
             Instant.parse("2026-12-08T13:15:00Z"), Instant.parse("2026-12-08T17:00:00Z"), "immed")
         check(miniRadarPanelLabels(current, listOf(f1, f3)) == listOf("今 22:15", "1時間後 23時台", "3時間後 1時台"))
+        val offHour = f1.copy(validTime = f1.validTime.plusSeconds(50 * 60))
+        check(miniRadarPanelLabels(current, listOf(offHour, f3))[1] == "1時間後 23:50〜")
         val blended = blendRadarLegendColor(0xFF218CFF.toInt(), alpha = 172, base = 0xFFF5F5F5.toInt())
         check((blended ushr 24) == 0xFF)
         check(((blended ushr 16) and 0xFF) in 90..115)

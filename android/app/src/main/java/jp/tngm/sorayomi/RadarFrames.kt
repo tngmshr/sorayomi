@@ -89,7 +89,10 @@ internal fun miniRadarPanelLabels(current: RadarFrame, forecasts: List<RadarFram
     return listOf(currentLabel) + forecasts.mapIndexed { index, frame ->
         val start = frame.validTime.minusSeconds(HOUR_SECONDS).atZone(japanZone)
         val hours = if (index == 0) 1 else 3
-        "${hours}時間後 ${start.hour}時台"
+        // 10分ごとの予報では区間が 13:50〜14:50 のようになるため、「13時台」と丸めない。
+        val period = if (start.minute == 0) "${start.hour}時台"
+            else "${start.hour}:${String.format(Locale.ROOT, "%02d", start.minute)}〜"
+        "${hours}時間後 $period"
     }
 }
 

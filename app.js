@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.12.0';
+const VERSION = '1.12.1';
 const STALE_MS = 10 * 60 * 1000;
 const FORECAST_AGE_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -527,7 +527,7 @@ function windDir(deg) {
   return Number.isFinite(deg) ? n[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16] : '—';
 }
 const r0 = (v) => (v == null || Number.isNaN(v) ? '-' : Math.round(v));
-const r1 = (v) => (v == null ? '-' : (Math.round(v * 10) / 10).toFixed(1));
+const r1 = (v) => (v == null || Number.isNaN(v) ? '-' : (Math.round(v * 10) / 10).toFixed(1));
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
 function currentPlace() {
@@ -1135,13 +1135,13 @@ function weekDetail(d, h, day) {
     if (hh % 3) return '';
     const weather = wx(precipitationWeatherCode(h, i), h.is_day[i] === 0);
     return `<li><time datetime="${time}">${pad(hh)}時</time><span class="week-slot-icon" role="img" aria-label="${weather.label}" title="${weather.label}">${weather.icon}</span>
-      <strong>${r0(h.temperature_2m[i])}°</strong><span class="week-pop" aria-label="降水確率 ${r0(h.precipitation_probability[i])}%">${r0(h.precipitation_probability[i])}%</span></li>`;
+      <strong>${r0(h.temperature_2m[i])}°</strong><span class="week-pop" aria-label="降水確率 ${percent(h.precipitation_probability[i])}">${percent(h.precipitation_probability[i])}</span></li>`;
   }).join('');
   const stats = [
     ['日の出', d.sunrise[day]?.slice(11, 16) ?? '—'],
     ['日の入り', d.sunset[day]?.slice(11, 16) ?? '—'],
-    ['最大風速', `${r1(d.wind_speed_10m_max[day])} m/s`],
-    ['UV指数', r1(d.uv_index_max[day])],
+    ['最大風速', Number.isFinite(d.wind_speed_10m_max[day]) ? `${r1(d.wind_speed_10m_max[day])} m/s` : '—'],
+    ['UV指数', Number.isFinite(d.uv_index_max[day]) ? r1(d.uv_index_max[day]) : '—'],
   ];
   return `<ul class="week-slots" aria-label="3時間ごとの天気・気温・降水確率">${slots}</ul>
     <dl class="week-stats">${stats.map(([key, value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
@@ -1611,7 +1611,11 @@ function refreshVisibleWeather() {
   const sources = [];
   if (due('forecast', state.fetchedAt, forecastDate)) sources.push('forecast');
   if (due('jmaForecast', state.jmaFetchedAt, jmaDate)) sources.push('jmaForecast');
-  if (now - (sourceAttempts.amedas ?? 0) >= STALE_MS) sources.push('amedas');
+  // 警報は開いたままの画面でも古くしない。台風と PM2.5 は変化が遅いので間隔を空ける。
+  const elapsed = (source, interval) => now - (sourceAttempts[source] ?? 0) >= interval;
+  if (elapsed('warnings', STALE_MS)) sources.push('warnings');
+  if (elapsed('amedas', STALE_MS)) sources.push('amedas');
+  for (const source of ['pm25', 'typhoons']) if (elapsed(source, FORECAST_AGE_MS)) sources.push(source);
   if (sources.length) return refreshSources(place, sources, true);
 }
 
@@ -2678,21 +2682,21 @@ async function showAndroidRelease(installed) {
   const day = new Date().toDateString();
   let check = store.get('androidRelease', null);
   if (check?.day !== day) {
-    check = { day };
-    store.set('androidRelease', check);
+    // 通信に失敗した日は記録しない。次に開いたときに確認し直し、前に見つけた版の案内も残す。
     try {
       const data = await getJSON('https://api.github.com/repos/tngmshr/sorayomi/releases/latest', 7000);
+      check = { day };
       if (/^v?\d+\.\d+\.\d+$/.test(data.tag_name)) {
         const url = new URL(data.html_url);
         if (url.origin === 'https://github.com' && !url.username && !url.password
             && url.pathname === '/tngmshr/sorayomi/releases/tag/' + data.tag_name) {
           check.release = { version: data.tag_name.replace(/^v/, ''), url: url.href };
-          store.set('androidRelease', check);
         }
       }
+      store.set('androidRelease', check);
     } catch {}
   }
-  const release = check.release;
+  const release = check?.release;
   const dismissed = store.get('androidReleaseDismissed', []);
   if (!release || !isNewerVersion(release.version, installed) || dismissed.includes(release.version)) return;
   $('androidReleaseLink').href = release.url;
