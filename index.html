@@ -27,13 +27,14 @@ try {
   <button id="placeBtn" class="place-btn" aria-haspopup="dialog" aria-label="地点を選ぶ"><span id="placeName">地点を選ぶ</span> <span aria-hidden="true">▾</span></button>
   <div class="top-right">
     <span id="updated" class="updated"></span>
-    <button id="refreshBtn" class="icon-btn" title="最新にする" aria-label="最新にする">⟳</button>
-    <button id="settingsBtn" class="icon-btn" type="button" title="設定" aria-label="設定" aria-haspopup="dialog">⚙</button>
+    <button id="refreshBtn" class="icon-btn" title="最新にする" aria-label="最新にする"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5A8 8 0 1 0 18 17.3M20 5v6.5h-6.5"/></svg></button>
+    <button id="settingsBtn" class="icon-btn" type="button" title="設定" aria-label="設定" aria-haspopup="dialog"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
   </div>
 </header>
 <nav id="placeChips" class="place-chips" aria-label="登録地点の切り替え" hidden></nav>
 
 <main id="main">
+  <h1 class="visually-hidden">そらよみ 天気予報</h1>
   <p id="refreshStatus" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
   <p id="offlineStatus" class="offline-status" role="status" hidden></p>
   <aside id="androidRelease" class="android-release" aria-label="アプリの更新案内" hidden>
@@ -74,6 +75,10 @@ try {
         <p id="rain15" class="rain-15" hidden><strong>この先15時間</strong> <span id="rain15Text"></span></p>
       </div>
     </div>
+    <section id="nextHours" class="next-hours" aria-label="これからの天気（3時間ごと）" hidden>
+      <ul id="nextHoursList" class="week-slots"></ul>
+    </section>
+    <button id="tomorrowCard" type="button" class="tomorrow-card" hidden></button>
     <section id="typhoons" hidden aria-label="台風情報"></section>
     <details id="todayDetails" class="today-details" hidden>
       <summary>くわしく</summary>
@@ -121,6 +126,9 @@ try {
         <summary aria-label="地図の表示設定" title="表示設定">⋯</summary>
         <div class="radar-options-panel">
           <div class="thunder-controls">
+            <label><input id="radarSeeThrough" type="checkbox" autocomplete="off"> 地図を透かす</label>
+          </div>
+          <div class="thunder-controls">
             <label><input id="radarThunder" type="checkbox" autocomplete="off"> 雷を重ねる</label>
             <span id="thunderTime" class="note" role="status"></span>
             <button id="thunderRetry" type="button" class="small-btn" data-retry="thunder" aria-label="雷データの取得を再試行" hidden>再試行</button>
@@ -129,6 +137,7 @@ try {
             <span>雷の活動度</span><span><i style="background:#faf500"></i>1</span><span><i style="background:#ff9900"></i>2</span><span><i style="background:#ff2800"></i>3</span><span><i style="background:#b40068"></i>4</span>
           </div>
           <p class="note">過去1時間から最大15時間先までの雨雲（1時間より先は1時間ごとの予想）</p>
+          <a class="source-link" href="https://www.jma.go.jp/bosai/risk/" target="_blank" rel="noopener">土砂・浸水・洪水の危険度（気象庁キキクル）</a>
         </div>
       </details>
       <div class="radar-zoom" role="group" aria-label="地図の操作">
@@ -187,7 +196,7 @@ try {
 
   <footer class="credits">
     <details>
-      <summary>アプリについて <span id="appVersion" class="version">v1.12.1</span></summary>
+      <summary>アプリについて <span id="appVersion" class="version">v1.13.1</span></summary>
       <p>予報: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）／ 大気質: Open-Meteo・<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-global-atmospheric-composition-forecasts" target="_blank" rel="noopener">CAMS</a> ／ 観測・予報・警報・台風・雨雲・雷: <a href="https://www.jma.go.jp/" target="_blank" rel="noopener">気象庁</a> ／ 地図: <a href="https://tile.openstreetmap.jp/" target="_blank" rel="noopener">OSM Japan</a>・<a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>・<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>（予備は国土地理院）／ 地名: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a></p>
       <p>各提供元のデータをそらよみで編集・加工し、見通しの要約や地図の重ね合わせなどに使っています。防災の判断は気象庁・自治体の発表で確認してください。</p>
       <p>地点の登録情報は端末内に保存します。取得時は地点の座標を Open-Meteo と国土地理院に送信します。地図や雨雲画像の取得時は表示範囲のタイル番号を OSM Japan・国土地理院・気象庁の該当する配信先に送信します。</p>
@@ -196,11 +205,13 @@ try {
   </footer>
 </main>
 
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
 <nav class="tabs" aria-label="画面切り替え">
-  <button data-view="now" class="active" aria-label="今日の天気"><span aria-hidden="true">☀</span>今日</button>
-  <button data-view="hourly" aria-label="1時間ごとの天気"><span aria-hidden="true">⏱</span>1時間</button>
-  <button data-view="week" aria-label="7日間の天気"><span aria-hidden="true">📅</span>7日間</button>
-  <button data-view="radar" aria-label="雨雲レーダー"><span aria-hidden="true">☂</span>雨雲</button>
+  <button data-view="now" class="active" aria-label="今日の天気"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2m0 14.6v2.2M2.5 12h2.2m14.6 0h2.2M5.3 5.3l1.5 1.5m10.4 10.4 1.5 1.5m0-13.4-1.5 1.5M6.8 17.2l-1.5 1.5"/></svg>今日</button>
+  <button data-view="hourly" aria-label="1時間ごとの天気"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.8"/><path d="M12 7v5l3.4 2"/></svg>1時間</button>
+  <button data-view="week" aria-label="7日間の天気"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 2.8v4M16 2.8v4M8 14h.01M12 14h.01M16 14h.01M8 17.2h.01M12 17.2h.01"/></svg>7日間</button>
+  <button data-view="radar" aria-label="雨雲レーダー"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15.5a4 4 0 0 1-.4-8 5.6 5.6 0 0 1 10.8 1.2A3.4 3.4 0 0 1 17 15.5zM8.5 18.5l-1 2.5M12.5 18.5l-1 2.5M16.5 18.5l-1 2.5"/></svg>雨雲</button>
 </nav>
 
 <dialog id="settingsDlg" class="dlg compact-dlg" aria-labelledby="settingsTitle">

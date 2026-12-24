@@ -502,7 +502,7 @@ test('サービスワーカーはアプリ本体の5xxとオフラインで保�
   let cached = new Response('保存したアプリ');
   const cache = { match: () => cached, put: () => {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8'), {
-    URL, Response, caches: { open: async () => cache },
+    URL, Response, setTimeout, clearTimeout, caches: { open: async () => cache },
     fetch: async () => network(),
     self: { registration: { scope }, addEventListener: (type, listener) => { listeners[type] = listener; } },
   });
@@ -517,6 +517,88 @@ test('サービスワーカーはアプリ本体の5xxとオフラインで保�
   cached = undefined;
   assert.equal((await request(scope)).type, 'error');
   assert.equal(request('https://api.open-meteo.com/v1/forecast'), undefined);
+});
+
+test('版の表記と、オフライン用に保存するファイルがそろっている', () => {
+  const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const version = app.match(/const VERSION = '([\d.]+)'/)[1];
+  assert.match(read('sw.js'), new RegExp(`'sorayomi-v${version}'`));
+  assert.match(read('index.html'), new RegExp(`v${version}</span>`));
+  assert.match(read('README.md'), new RegExp(`^# そらよみ v${version} `));
+  assert.equal(JSON.parse(read('manifest.webmanifest')).version, version);
+  assert.match(read('android/app/build.gradle.kts'), new RegExp(`versionName = "${version}"`));
+  const shell = [...read('sw.js').match(/const SHELL = \[([\s\S]*?)\];/)[1].matchAll(/'\.\/([^']*)'/g)].map((m) => m[1]);
+  for (const file of shell.filter(Boolean)) assert.ok(fs.existsSync(path.join(__dirname, '..', file)), file);
+  for (const [, file] of read('index.html').matchAll(/(?:src|href)="((?!https?:)[^"#]+)"/g)) assert.ok(shell.includes(file), file);
+});
+
+test('3時間ごとの見通しは枠の間の雨を拾い、積算の境目を守る', () => {
+  const { context, run } = loadApp();
+  const f = context.f = forecastFixture();
+  const h = f.hourly;
+  Object.assign(h, { temperature_2m: h.time.map(() => 5), weather_code: h.time.map(() => 1), is_day: h.time.map(() => 1) });
+  h.precipitation[3] = h.rain[3] = 1; h.weather_code[3] = 61; h.precipitation_probability[3] = 80;
+  const slots = run('nextHourSlots(f, 0, 3)');
+  assert.equal(slots.length, 3);
+  assert.equal(slots[0].weather.label, '小雨');
+  assert.equal(slots[0].probability, 80);
+  assert.equal(slots[1].weather.label, '晴れ'); // 枠の開始と同時にやむ雨
+  assert.equal(slots[1].probability, 0);
+  assert.equal(slots[2].weather.label, '晴れ');
+  assert.equal(run('nextHourSlots(f, -1)').length, 0);
+});
+
+test('凍結・強風・気圧の目安は境界を守り、データがなければ出さない', () => {
+  const { context, run } = loadApp();
+  const f = context.f = forecastFixture();
+  run(`drawnForecastTime = '${reference}'`);
+  const h = f.hourly;
+  h.temperature_2m = h.time.map(() => 4);
+  assert.equal(run('freezeGuide(f)'), null);
+  assert.equal(run('gustGuide(f)'), null);
+  assert.equal(run('pressureGuide(f)'), null);
+  for (const [low, label] of [[3, '霜に注意'], [0, '路面に注意'], [-4, '水道・路面に注意']]) {
+    h.temperature_2m[17] = low;
+    assert.equal(run('freezeGuide(f)[2]'), label);
+  }
+  assert.match(run('freezeGuide(f)[3]'), /-4℃（明日4時ごろ）/);
+  h.wind_gusts_10m = h.time.map(() => 14.9);
+  assert.equal(run('gustGuide(f)'), null);
+  h.wind_gusts_10m[2] = 20;
+  assert.match(run('gustGuide(f).join()'), /飛ばされる物に注意,最大瞬間 20m\/s（13時ごろ）/);
+  h.pressure_msl = h.time.map((_, i) => 1015 - Math.min(i, 12) * 0.5);
+  assert.equal(run('pressureGuide(f)[2]'), '変化は小さめ');
+  h.pressure_msl = h.time.map((_, i) => 1015 - Math.min(i, 6) * 1.5);
+  assert.match(run('pressureGuide(f).join()'), /大きく下がる,11時 1015 → 17時 1006hPa/);
+});
+
+test('近所への移動では前回の予報を引き継ぎ、警報は引き継がない', () => {
+  const { context, run } = loadApp();
+  context.geo = { id: 'geo', name: '現在地', label: '', geo: true, lat: 35.6812, lon: 139.7671 };
+  const reset = "state.places = [geo]; state.cacheById = { geo: { key: locationKey(geo), at: 5, forecast: { a: 1 }, warnings: {}, jmaAt: 5 } };";
+  run(reset);
+  assert.equal(run('setGeoCoordinates(geo, { lat: 35.690, lon: 139.7671 })'), true);
+  assert.equal(run('JSON.stringify(state.cacheById.geo)'), '{"key":"35.690,139.767","at":5,"forecast":{"a":1}}');
+  run(reset + 'setGeoCoordinates(geo, { lat: 35.8, lon: 139.7671 })');
+  assert.notEqual(run('state.cacheById.geo.key'), run('locationKey(geo)'));
+});
+
+test('通信は一時的な失敗だけ一度取り直す', async () => {
+  const { context, run } = loadApp();
+  context.setTimeout = (callback, ms) => { if (ms === 700) callback(); return 1; };
+  context.AbortController = AbortController;
+  context.TypeError = TypeError;
+  let calls = 0, replies;
+  context.fetch = async () => { const reply = replies[calls++]; if (reply instanceof Error) throw reply; return reply; };
+  const attempt = async (...list) => { calls = 0; replies = list; try { return await run("getJSON('x')"); } catch (e) { return e.message; } };
+  const ok = { ok: true, json: async () => 'ok' }, status = (code) => ({ ok: false, status: code });
+  assert.equal(await attempt(status(503), ok), 'ok');
+  assert.equal(await attempt(status(404), ok), 'HTTP 404');
+  assert.equal(calls, 1);
+  assert.equal(await attempt(status(429), ok), 'HTTP 429');
+  assert.equal(calls, 1);
+  assert.equal(await attempt(status(502), status(502)), 'HTTP 502');
+  assert.equal(calls, 2);
 });
 
 test('地点名とラベルが同じ語なら重複させず、7日間タブに説明・単位・最高最低ラベルを出す', () => {

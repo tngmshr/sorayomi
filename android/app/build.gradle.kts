@@ -16,7 +16,7 @@ val webAssets = layout.buildDirectory.dir("generated/webassets")
 val copyWebAssets by tasks.registering(Copy::class) {
     from(rootProject.layout.projectDirectory.dir("..")) {
         include("index.html", "style.css", "cat.js", "radar-forecast.js", "app.js", "sw.js", "manifest.webmanifest", "icons/**")
-        include("cats/*.webp")
+        include("cats/*.webp", "vendor/**")
     }
     into(webAssets.map { it.dir("www") })
 }
@@ -29,8 +29,8 @@ android {
         applicationId = "jp.tngm.sorayomi"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11201
-        versionName = "1.12.1"
+        versionCode = 11301
+        versionName = "1.13.1"
     }
 
     val releaseSigning = if (keyFile.isFile) {

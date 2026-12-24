@@ -440,10 +440,10 @@ class MainActivity : ComponentActivity() {
         const val APP_URL = "https://$APP_HOST$APP_PATH"
         const val LOCATION_REQUEST = 10
         const val PAGE_POLICY = "base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; " +
-            "script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js; " +
+            "script-src 'self'; " +
             "connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com " +
             "https://www.jma.go.jp https://mreversegeocoder.gsi.go.jp https://msearch.gsi.go.jp https://api.github.com; " +
-            "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css; " +
-            "img-src 'self' data: https://www.jma.go.jp https://cyberjapandata.gsi.go.jp https://tile.openstreetmap.jp https://cdnjs.cloudflare.com"
+            "style-src 'self' 'unsafe-inline'; " +
+            "img-src 'self' data: https://www.jma.go.jp https://cyberjapandata.gsi.go.jp https://tile.openstreetmap.jp"
     }
 }
