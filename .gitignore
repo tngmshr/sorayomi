@@ -5,6 +5,7 @@ dev-samples/*
 !dev-samples/check-jma-forecast.js
 !dev-samples/mock-weather.js
 !dev-samples/check-browser.js
+!dev-samples/day-weather-cases.txt
 key.properties
 *.jks
 *.keystore
