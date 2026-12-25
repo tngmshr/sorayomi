@@ -703,3 +703,13 @@ test('1時間ごとの降水量は雨・雪・雨雪・0・欠測を正しく書
     { text: '—', kind: 'none' }
   );
 });
+
+test('量が0でも降水確率50%以上の時間は、1日の天気で快晴に数えない', () => {
+  const { context, run } = loadApp();
+  const time = Array.from({ length: 24 }, (_, i) => `2026-12-26T${String(i).padStart(2, '0')}:00`);
+  const zero = Array(24).fill(0);
+  context.h = { time, weather_code: Array(24).fill(1), rain: zero, showers: zero, snowfall: zero,
+    precipitation_probability: time.map((_, i) => (i >= 15 && i <= 19 ? 50 : 49)) };
+  assert.deepEqual(JSON.parse(run("JSON.stringify(dayHourlyCodes(h, '2026-12-26'))")),
+    Array.from({ length: 18 }, (_, i) => (i + 6 >= 15 && i + 6 <= 19 ? 3 : 1)));
+});

@@ -134,7 +134,10 @@ function dayHourlyCodes(h, date) {
     const time = h.time[i];
     if (typeof time !== 'string' || time.slice(0, 10) !== date) continue;
     const { hh } = parseLocal(time);
-    if (hh >= 6 && hh <= 23) codes[hh - 6] = precipitationWeatherCode(h, i);
+    if (hh < 6 || hh > 23) continue;
+    const code = precipitationWeatherCode(h, i);
+    // 量は0でも降水確率が高い時間は、快晴に見せずくもりとして数える。
+    codes[hh - 6] = code >= 0 && code <= 2 && h.precipitation_probability?.[i] >= 50 ? 3 : code;
   }
   return codes;
 }

@@ -89,7 +89,10 @@ internal class NativeForecast(val data: JSONObject) {
         return (0L..3L).map { start.plusDays(it) }.map { date ->
             val index = todayIndex(date.toString()) ?: -1
             val dayCodes = (6L..23L).map { hour ->
-                hourlyCodes[date.atTime(hour.toInt(), 0)]?.takeIf { it >= 0 }
+                val time = date.atTime(hour.toInt(), 0)
+                val code = hourlyCodes[time]?.takeIf { it >= 0 }
+                // 量は0でも降水確率が高い時間は、快晴に見せずくもりとして数える。
+                if (code in 0..2 && (hourlyProbs[time] ?: Double.NaN) >= 50.0) 3 else code
             }
             WidgetDay(
                 date,
