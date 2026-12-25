@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.13.1';
+const VERSION = '1.14.0';
 const STALE_MS = 10 * 60 * 1000;
 const FORECAST_AGE_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
