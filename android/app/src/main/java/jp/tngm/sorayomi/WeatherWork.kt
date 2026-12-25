@@ -91,7 +91,7 @@ internal object WeatherNotifications {
     fun createChannels(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
             NotificationChannel(WARNINGS, "警報・注意報", NotificationManager.IMPORTANCE_HIGH),
-            NotificationChannel(RAIN, "1時間以内に雨", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(RAIN, "1時間以内に雨・雪", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(MORNING, "朝の天気", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(UMBRELLA, "明日は傘が必要", NotificationManager.IMPORTANCE_DEFAULT),
         ))
@@ -244,13 +244,18 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
             }
             val radar = widgets.filter { it.kind == WidgetKind.RAIN && places.place(it.id)?.key == key }
             if (radar.isNotEmpty() && !isStopped) {
-                val strip = radar.any { AdvancedWidgets.hasRadarSpace(context, it.id) }
-                if (!WidgetRadar.refresh(context, place, forceRadar, strip, online)) success = false
+                if (!WidgetRadar.refresh(context, place, forceRadar, online)) success = false
                 synchronized(WeatherState.lock) {
                     if (isStopped) return false
                     for (widget in radar) if (places.place(widget.id)?.key == key) AdvancedWidgets.render(context, widget.id)
                 }
             }
+        }
+        synchronized(WeatherState.lock) {
+            WidgetRadar.prune(
+                context,
+                AdvancedWidgets.targets(context).filter { it.kind == WidgetKind.RAIN }.map { it.place },
+            )
         }
         return success
     }
@@ -264,7 +269,7 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
             if (rain && settings.rain && rainAllowed(place)) {
                 val text = forecast.rainTimeline(now).rainNotice()
                 if (text != null && WeatherNotifications.send(applicationContext, WeatherNotifications.RAIN, 2,
-                        "${current.name}の雨予報", text, tag = rainSentKey(place.key))) {
+                        rainNoticeTitle(current.name, text), text, tag = rainSentKey(place.key))) {
                     val sent = now.toEpochMilli()
                     prefs.edit().putLong("rainSent", sent).putLong(rainSentKey(place.key), sent).apply()
                 }

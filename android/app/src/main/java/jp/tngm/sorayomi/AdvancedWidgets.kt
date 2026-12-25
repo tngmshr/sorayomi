@@ -17,12 +17,15 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.os.BundleCompat
 import org.json.JSONObject
+import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class FourDayWidget : ForecastWidget()
 class TemperatureWidget : ForecastWidget()
@@ -58,15 +61,15 @@ abstract class ForecastWidget : AppWidgetProvider() {
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
         synchronized(WeatherState.lock) { AdvancedWidgets.render(context, id, resizedOptions = options) }
-        if (javaClass == RainWidget::class.java && AdvancedWidgets.hasRadarSpace(context, id, options)) {
-            val place = WidgetPlaces(context).place(id) ?: return
-            if (WidgetRadar.needsStrip(context, place)) WeatherWork.enqueueRefresh(context, id)
-        }
     }
 
     override fun onDeleted(context: Context, ids: IntArray) {
         synchronized(WeatherState.lock) {
             WidgetPlaces(context).remove(ids)
+            WidgetRadar.prune(
+                context,
+                AdvancedWidgets.targets(context).filter { it.kind == WidgetKind.RAIN }.map { it.place },
+            )
             WeatherWork.configure(context)
         }
     }
@@ -96,10 +99,10 @@ internal data class WidgetTarget(val id: Int, val kind: WidgetKind, val place: W
 
 internal object AdvancedWidgets {
     const val REFRESH = "jp.tngm.sorayomi.WIDGET_REFRESH"
-    private val dayFormat = DateTimeFormatter.ofPattern("M/d（E）", Locale.JAPAN)
     private val updatedFormat = DateTimeFormatter.ofPattern("H:mm", Locale.JAPAN)
+    private val clockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.JAPAN).withZone(japanZone)
     private val datedFormat = DateTimeFormatter.ofPattern("M/d H:mm", Locale.JAPAN)
-    private val radarDefault = SizeF(220f, 126f)
+    private val radarDefault = SizeF(280f, 126f)
 
     fun kindOf(context: Context, id: Int): WidgetKind? {
         val provider = AppWidgetManager.getInstance(context).getAppWidgetInfo(id)?.provider ?: return null
@@ -113,9 +116,11 @@ internal object AdvancedWidgets {
 
     fun targets(context: Context): List<WidgetTarget> {
         val places = WidgetPlaces(context)
-        return WidgetKind.entries.flatMap { kind -> ids(context, kind).asIterable().mapNotNull { id ->
-            places.place(id)?.let { WidgetTarget(id, kind, it) }
-        } }
+        return WidgetKind.entries.flatMap { kind ->
+            ids(context, kind).asIterable().mapNotNull { id ->
+                places.place(id)?.let { WidgetTarget(id, kind, it) }
+            }
+        }
     }
 
     fun renderAll(context: Context) {
@@ -164,10 +169,6 @@ internal object AdvancedWidgets {
         edit.apply()
     }
 
-    fun hasRadarSpace(context: Context, id: Int, options: Bundle? = null): Boolean =
-        widgetSizes(options ?: AppWidgetManager.getInstance(context).getAppWidgetOptions(id), radarDefault)
-            .any { useMiniRadar(it.width, it.height) }
-
     fun render(context: Context, id: Int, resizedOptions: Bundle? = null) {
         val kind = kindOf(context, id) ?: return
         val places = WidgetPlaces(context)
@@ -214,9 +215,7 @@ internal object AdvancedWidgets {
         }
         val manager = AppWidgetManager.getInstance(context)
         val options = resizedOptions ?: manager.getAppWidgetOptions(id)
-        val radar = place?.takeIf { kind == WidgetKind.RAIN }?.let {
-            WidgetRadar.cached(context, it, hasRadarSpace(context, id, options))
-        }
+        val radar = place?.takeIf { kind == WidgetKind.RAIN }?.let { WidgetRadar.cached(context, it) }
         val placeId = places.selection(id).orEmpty()
         val open = widgetAppIntent(context, id, kind.tab, placeId)
         val config = Intent(context, WidgetPlaceActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
@@ -226,154 +225,164 @@ internal object AdvancedWidgets {
         val text = themed.getColor(R.color.widget_text)
         val muted = themed.getColor(R.color.widget_muted)
         val background = when (appearance.opacity) {
-            WidgetOpacity.CLEAR -> 0
+            WidgetOpacity.CLEAR -> R.drawable.widget_background_clear
             WidgetOpacity.HALF -> if (night) R.drawable.widget_background_dark_half else R.drawable.widget_background_light_half
             WidgetOpacity.SOLID -> if (night) R.drawable.widget_background_dark_solid else R.drawable.widget_background_light_solid
         }
 
         val chartDefault = when (kind) {
+            WidgetKind.FOUR_DAY -> SizeF(260f, 126f)
             WidgetKind.TEMPERATURE -> SizeF(290f, 154f)
             WidgetKind.RAIN_TIMELINE -> SizeF(280f, 96f)
             WidgetKind.RAIN -> radarDefault
             else -> null
         }
 
-        fun layout(
-            expanded: Boolean,
-            chartSize: SizeF? = null,
-            quality: Float = 1f,
-            maxPixels: Int = WidgetGraphics.DEFAULT_MAX_PIXELS,
-            bitmapCache: MutableMap<String, Bitmap> = mutableMapOf(),
-        ): RemoteViews {
-            val largeRadar = kind == WidgetKind.RAIN && chartSize != null && useMiniRadar(chartSize.width, chartSize.height)
-            val strip = radar?.strip?.takeIf { largeRadar && !isWidgetStale(nowMs, radar.at) }
-            val resource = if (kind.isSmall) {
-                if (expanded) R.layout.widget_small_wide else R.layout.widget_small
-            } else if (strip != null) R.layout.widget_rain_strip else kind.layout
-            val views = RemoteViews(context.packageName, resource)
-            views.setInt(R.id.advanced_root, "setBackgroundResource", background)
-            views.setOnClickPendingIntent(R.id.advanced_root, open)
-            val statusColor = if (night) 0xFFFFDCB3.toInt() else 0xFF75430A.toInt()
-            views.setViewVisibility(R.id.advanced_warning, if (warning) View.VISIBLE else View.GONE)
-            views.setInt(R.id.advanced_warning, "setBackgroundColor", if (night) 0xFF55413C.toInt() else 0xFFFFE1B9.toInt())
-            views.setTextColor(R.id.advanced_warning, statusColor)
-            val radarFailed = radar?.let { it.failed || (largeRadar && it.stripFailed) } == true
-            val radarStale = radar != null && isWidgetStale(nowMs, radar.at)
-            val issue = failed || stale || warningFailed || radarFailed || radarStale
-            val updateDescription = buildList {
-                add(if (updatedText.isEmpty()) "天気の取得時刻なし" else "天気の取得 $updatedText")
-                if (failed) add("天気の更新に失敗")
-                if (stale) add("天気は古いデータ")
-                if (warningFailed) add("警報・注意報の更新に失敗")
-                if (radar != null) {
-                    if (radar.at > 0) add("雨雲画像の取得 ${datedFormat.withZone(japanZone).format(Instant.ofEpochMilli(radar.at))}")
-                    if (radar.failed) add("雨雲画像の更新に失敗")
-                    if (isWidgetStale(nowMs, radar.at)) add("雨雲画像は古いデータ")
-                    if (largeRadar && radar.stripFailed) add("雨雲の予報画像の取得に失敗")
-                }
-                add("ウィジェットの設定を開く")
-            }.joinToString("。")
-            val marker = when {
-                failed || warningFailed || radarFailed -> if (kind.isSmall && !expanded) "!" else "失敗 "
-                stale || radarStale -> if (kind.isSmall) "旧" else "旧 "
-                else -> ""
-            }
-            val acquisition = updatedText.ifEmpty {
-                if (radar != null && radar.at > 0) "雨雲 ${updatedFormat.withZone(japanZone).format(Instant.ofEpochMilli(radar.at))}"
-                else "—"
-            }
-            views.setTextViewText(R.id.advanced_updated, marker + acquisition)
-            views.setTextColor(R.id.advanced_updated, if (issue) statusColor else muted)
-            views.setContentDescription(R.id.advanced_updated, updateDescription)
-            views.setOnClickPendingIntent(R.id.advanced_updated, configure)
-            if (!kind.isSmall || expanded) {
-                views.setTextViewText(R.id.advanced_place, place?.name ?: context.getString(R.string.widget_choose_place))
-                views.setTextColor(R.id.advanced_place, text)
-            }
-            views.setViewVisibility(R.id.advanced_refresh, if (place == null) View.GONE else View.VISIBLE)
-            views.setInt(R.id.advanced_refresh, "setColorFilter", muted)
-            views.setOnClickPendingIntent(R.id.advanced_refresh, refreshIntent)
-
-            when (kind) {
-                WidgetKind.BASIC -> renderBasic(views, forecast, mood.takeIf { state.showCat }, now, status, expanded, text, muted)
-                WidgetKind.FOUR_DAY -> {
-                    renderCat(views, mood.takeIf { state.showCat })
-                    val column = if (expanded) R.layout.widget_day_column else R.layout.widget_day_column_compact
-                    renderDays(themed, views, column, forecast?.widgetDays(now), status)
-                }
-                WidgetKind.TEMPERATURE -> {
-                    views.setTextColor(R.id.advanced_current, text)
-                    views.setTextColor(R.id.advanced_status, muted)
-                    renderTemperature(themed, checkNotNull(chartSize), views, forecast, status, now, quality, maxPixels, bitmapCache)
-                }
-                WidgetKind.RAIN -> {
-                    views.setTextColor(R.id.widget_weather_line, text)
-                    views.setTextColor(R.id.widget_gsi_credit, muted)
-                    val radarStatus = when {
-                        radar?.failed == true -> "雨雲の更新に失敗"
-                        radar != null && isWidgetStale(nowMs, radar.at) -> "雨雲画像が古くなっています"
-                        largeRadar && radar?.stripFailed == true -> "予報画像を取得できません"
-                        else -> null
+        try {
+            fun layout(
+                expanded: Boolean,
+                chartSize: SizeF? = null,
+                quality: Float = 1f,
+                maxPixels: Int = WidgetGraphics.DEFAULT_MAX_PIXELS,
+                bitmapCache: MutableMap<String, Bitmap> = mutableMapOf(),
+            ): RemoteViews {
+                val resource = if (kind.isSmall) {
+                    if (expanded) R.layout.widget_small_wide else R.layout.widget_small
+                } else kind.layout
+                val views = RemoteViews(context.packageName, resource)
+                views.setInt(R.id.advanced_root, "setBackgroundResource", background)
+                views.setOnClickPendingIntent(R.id.advanced_root, open)
+                val statusColor = if (night) 0xFFFFDCB3.toInt() else 0xFF75430A.toInt()
+                views.setViewVisibility(R.id.advanced_warning, if (warning) View.VISIBLE else View.GONE)
+                views.setInt(R.id.advanced_warning, "setBackgroundColor", if (night) 0xFF55413C.toInt() else 0xFFFFE1B9.toInt())
+                views.setTextColor(R.id.advanced_warning, statusColor)
+                val radarFailed = radar?.failed == true
+                val radarStale = radar != null && isWidgetStale(nowMs, radar.at)
+                val issue = failed || stale || warningFailed || radarFailed || radarStale
+                val updateDescription = buildList {
+                    add(if (updatedText.isEmpty()) "天気の取得時刻なし" else "天気の取得 $updatedText")
+                    if (failed) add("天気の更新に失敗")
+                    if (stale) add("天気は古いデータ")
+                    if (warningFailed) add("警報・注意報の更新に失敗")
+                    if (radar != null) {
+                        if (radar.at > 0) add("雨雲画像の取得 ${datedFormat.withZone(japanZone).format(Instant.ofEpochMilli(radar.at))}")
+                        if (radar.failed) add("雨雲画像の更新に失敗")
+                        if (radarStale) add("雨雲画像は古いデータ")
                     }
-                    renderRain(themed, checkNotNull(chartSize), views, strip, radar?.current, forecast, mood,
-                        state.showCat, radarStatus ?: status, open, now, quality, maxPixels, bitmapCache)
+                    add("ウィジェットの設定を開く")
+                }.joinToString("。")
+                val marker = when {
+                    failed || warningFailed || radarFailed -> if (kind.isSmall && !expanded) "!" else "失敗 "
+                    stale || radarStale -> if (kind.isSmall) "旧" else "旧 "
+                    else -> ""
                 }
-                WidgetKind.SMALL, WidgetKind.WIDE -> renderSmall(views, forecast, mood.takeIf { appearance.cat },
-                    now, place, status, expanded, text, muted)
-                WidgetKind.RAIN_TIMELINE -> {
-                    views.setTextColor(R.id.advanced_status, text)
-                    renderRainTimeline(themed, checkNotNull(chartSize), views, place?.name,
-                        forecast?.rainTimeline(now), status, quality, maxPixels, bitmapCache)
+                val acquisition = updatedText.ifEmpty {
+                    if (radar != null && radar.at > 0) "雨雲 ${updatedFormat.withZone(japanZone).format(Instant.ofEpochMilli(radar.at))}"
+                    else "—"
                 }
-            }
-            return views
-        }
+                views.setTextViewText(R.id.advanced_updated, marker + acquisition)
+                views.setTextColor(R.id.advanced_updated, if (issue) statusColor else muted)
+                views.setContentDescription(R.id.advanced_updated, updateDescription)
+                views.setOnClickPendingIntent(R.id.advanced_updated, configure)
+                if (!kind.isSmall || expanded) {
+                    views.setTextViewText(R.id.advanced_place, place?.name ?: context.getString(R.string.widget_choose_place))
+                    views.setTextColor(R.id.advanced_place, text)
+                }
+                views.setViewVisibility(R.id.advanced_refresh, if (place == null) View.GONE else View.VISIBLE)
+                views.setInt(R.id.advanced_refresh, "setColorFilter", muted)
+                views.setOnClickPendingIntent(R.id.advanced_refresh, refreshIntent)
 
-        val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, if (kind == WidgetKind.SMALL) 54 else 115)
-        val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 62)
-        val expandedSize = when {
-            kind.isSmall -> SizeF(112f, 48f)
-            kind == WidgetKind.FOUR_DAY -> SizeF(220f, 78f)
-            kind == WidgetKind.BASIC -> SizeF(130f, 82f)
-            else -> null
-        }
-        if (chartDefault != null) {
-            val sizes = widgetSizes(options, chartDefault)
-            val uniqueCount = sizes.map { it.width.roundToInt() to it.height.roundToInt() }.distinct().size
-            val perImageMaxPixels = widgetPerImageMaxPixels(uniqueCount)
-            for (quality in floatArrayOf(1.0f, 0.6f, 0.35f)) {
-                val bitmapCache = mutableMapOf<String, Bitmap>()
-                val views = sizedViews(options, chartDefault, sizes) {
-                    layout(false, it, quality, perImageMaxPixels, bitmapCache)
+                when (kind) {
+                    WidgetKind.BASIC -> renderBasic(views, forecast, mood.takeIf { state.showCat }, now, status, expanded, text, muted)
+                    WidgetKind.FOUR_DAY -> {
+                        renderCat(views, mood.takeIf { state.showCat })
+                        renderDays(themed, checkNotNull(chartSize), views, forecast?.widgetDays(now), status, quality, maxPixels, bitmapCache)
+                    }
+                    WidgetKind.TEMPERATURE -> {
+                        views.setTextColor(R.id.advanced_current, text)
+                        views.setTextColor(R.id.advanced_status, muted)
+                        renderTemperature(themed, checkNotNull(chartSize), views, forecast, status, now, quality, maxPixels, bitmapCache)
+                    }
+                    WidgetKind.RAIN -> {
+                        views.setTextColor(R.id.widget_weather_line, text)
+                        val radarStatus = when {
+                            radar?.failed == true -> "雨雲の更新に失敗"
+                            radar != null && isWidgetStale(nowMs, radar.at) -> "雨雲画像が古くなっています"
+                            else -> null
+                        }
+                        renderRain(themed, checkNotNull(chartSize), views, radar, forecast, mood,
+                            state.showCat, radarStatus ?: status, open, now, quality, maxPixels, bitmapCache)
+                    }
+                    WidgetKind.SMALL, WidgetKind.WIDE -> renderSmall(views, forecast, mood.takeIf { appearance.cat },
+                        now, place, status, expanded, text, muted)
+                    WidgetKind.RAIN_TIMELINE -> {
+                        views.setTextColor(R.id.advanced_status, text)
+                        renderRainTimeline(themed, checkNotNull(chartSize), views, place?.name,
+                            forecast?.rainTimeline(now), status, quality, maxPixels, bitmapCache)
+                    }
                 }
-                try {
-                    manager.updateAppWidget(id, views)
-                    return
-                } catch (error: Exception) {
-                    if (error !is RuntimeException && error !is TransactionTooLargeException) throw error
-                }
+                return views
             }
-            val fallbackSize = if (kind == WidgetKind.RAIN && radar?.strip != null) SizeF(219f, 104f) else sizes.first()
-            manager.updateAppWidget(id, layout(false, fallbackSize, 0.35f, 48_000, mutableMapOf()))
-            return
+
+            val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, if (kind == WidgetKind.SMALL) 54 else 115)
+            val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 62)
+            val expandedSize = when {
+                kind.isSmall -> SizeF(112f, 48f)
+                kind == WidgetKind.BASIC -> SizeF(130f, 82f)
+                else -> null
+            }
+            if (chartDefault != null) {
+                val sizes = widgetSizes(options, chartDefault)
+                val uniqueCount = sizes.map { it.width.roundToInt() to it.height.roundToInt() }.distinct().size
+                val perImageMaxPixels = widgetPerImageMaxPixels(uniqueCount)
+                for (quality in floatArrayOf(1.0f, 0.6f, 0.35f)) {
+                    val bitmapCache = mutableMapOf<String, Bitmap>()
+                    val views = sizedViews(options, chartDefault, sizes) {
+                        layout(false, it, quality, perImageMaxPixels, bitmapCache)
+                    }
+                    try {
+                        manager.updateAppWidget(id, views)
+                        return
+                    } catch (error: Exception) {
+                        if (error !is RuntimeException && error !is TransactionTooLargeException) throw error
+                    } finally {
+                        recycleBitmaps(bitmapCache.values, exclude = radar?.current)
+                    }
+                }
+                val fallbackCache = mutableMapOf<String, Bitmap>()
+                try {
+                    manager.updateAppWidget(id, layout(false, sizes.first(), 0.35f, 48_000, fallbackCache))
+                } finally {
+                    recycleBitmaps(fallbackCache.values, exclude = radar?.current)
+                }
+                return
+            }
+            val views = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && expandedSize != null ->
+                    RemoteViews(mapOf(SizeF(1f, 1f) to layout(false), expandedSize to layout(true)))
+                else -> layout(expandedSize != null && minWidth >= expandedSize.width && minHeight >= expandedSize.height)
+            }
+            manager.updateAppWidget(id, views)
+        } finally {
+            radar?.current?.let { if (!it.isRecycled) it.recycle() }
         }
-        val views = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && expandedSize != null ->
-                RemoteViews(mapOf(SizeF(1f, 1f) to layout(false), expandedSize to layout(true)))
-            else -> layout(expandedSize != null && minWidth >= expandedSize.width && minHeight >= expandedSize.height)
+    }
+
+    private fun recycleBitmaps(bitmaps: Collection<Bitmap>, exclude: Bitmap? = null) {
+        val unique = HashSet<Bitmap>(bitmaps.size)
+        for (bmp in bitmaps) {
+            if (bmp === exclude) continue
+            if (unique.add(bmp) && !bmp.isRecycled) bmp.recycle()
         }
-        manager.updateAppWidget(id, views)
     }
 
     private fun widgetSizes(options: Bundle, default: SizeF): List<SizeF> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val sizes = BundleCompat.getParcelableArrayList(options, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
                 .orEmpty().filter { it.width > 0 && it.height > 0 }.distinct()
-            // 端末の向きと折りたたみ状態で変わる実寸に対応する。
             if (sizes.isNotEmpty()) return sizes.take(4)
         }
 
-        // 実寸一覧がないランチャーでは、幅が狭く高さが大きい方が縦向き。
         val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: default.width.toInt()
         val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT).takeIf { it > 0 } ?: default.height.toInt()
         val maxWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH).coerceAtLeast(minWidth)
@@ -396,8 +405,16 @@ internal object AdvancedWidgets {
         return RemoteViews(create(sizes[1]), create(sizes[0]))
     }
 
-    private fun renderBasic(views: RemoteViews, forecast: NativeForecast?, cat: WeatherCat?, now: Instant,
-        status: String?, expanded: Boolean, text: Int, muted: Int) {
+    private fun renderBasic(
+        views: RemoteViews,
+        forecast: NativeForecast?,
+        cat: WeatherCat?,
+        now: Instant,
+        status: String?,
+        expanded: Boolean,
+        text: Int,
+        muted: Int,
+    ) {
         views.setViewVisibility(R.id.widget_header, View.VISIBLE)
         views.setViewVisibility(R.id.widget_data, if (forecast == null) View.GONE else View.VISIBLE)
         views.setViewVisibility(R.id.advanced_status, if (forecast == null) View.VISIBLE else View.GONE)
@@ -412,8 +429,17 @@ internal object AdvancedWidgets {
         renderCat(views, cat)
     }
 
-    private fun renderSmall(views: RemoteViews, forecast: NativeForecast?, cat: WeatherCat?, now: Instant,
-        place: WeatherPlace?, status: String?, expanded: Boolean, text: Int, muted: Int) {
+    private fun renderSmall(
+        views: RemoteViews,
+        forecast: NativeForecast?,
+        cat: WeatherCat?,
+        now: Instant,
+        place: WeatherPlace?,
+        status: String?,
+        expanded: Boolean,
+        text: Int,
+        muted: Int,
+    ) {
         val current = forecast?.smallWeather(now)
         val temperature = current?.temperature ?: "—"
         val probability = current?.probability ?: "—"
@@ -436,31 +462,61 @@ internal object AdvancedWidgets {
         }
     }
 
-    private fun renderDays(context: Context, views: RemoteViews, layout: Int, days: List<WidgetDay>?, status: String?) {
+    private fun renderDays(
+        context: Context,
+        size: SizeF,
+        views: RemoteViews,
+        days: List<WidgetDay>?,
+        status: String?,
+        quality: Float,
+        maxPixels: Int,
+        bitmapCache: MutableMap<String, Bitmap>,
+    ) {
         views.setTextColor(R.id.advanced_status, context.getColor(R.color.widget_muted))
         views.setViewVisibility(R.id.advanced_status, if (status == null) View.GONE else View.VISIBLE)
         views.setTextViewText(R.id.advanced_status, status)
         views.setViewVisibility(R.id.widget_days, if (days == null) View.GONE else View.VISIBLE)
         views.removeAllViews(R.id.widget_days)
+        val compact = size.height < 96f
+        val narrow = size.width < 250f || compact
+        val iconDp = fourDayIconDp(size.width, size.height, compact)
+        val columnLayout = if (compact) R.layout.widget_day_column_compact else R.layout.widget_day_column
+        val iconMaxPixels = maxOf(16_000, maxPixels / 4)
+        val textColor = context.getColor(R.color.widget_text)
+        val highColor = context.getColor(R.color.widget_high)
+        val lowColor = context.getColor(R.color.widget_low)
+        val mutedColor = context.getColor(R.color.widget_muted)
+
         for (day in days.orEmpty()) {
-            val column = RemoteViews(context.packageName, layout)
-            column.setTextColor(R.id.widget_day_date, context.getColor(R.color.widget_text))
-            column.setTextColor(R.id.widget_day_high, context.getColor(R.color.widget_high))
-            column.setTextColor(R.id.widget_day_low, context.getColor(R.color.widget_low))
-            column.setTextColor(R.id.widget_day_probability, context.getColor(R.color.widget_muted))
-            column.setTextViewText(R.id.widget_day_date, day.date.format(dayFormat))
-            column.setImageViewResource(R.id.widget_day_icon, widgetIcon(day.code).image)
-            column.setContentDescription(R.id.widget_day_icon, weatherName(day.code))
-            fun degrees(value: Double) = if (value.isFinite()) "${value.roundToInt()}°" else "―"
-            val high = degrees(day.high)
-            val low = degrees(day.low)
-            column.setTextViewText(R.id.widget_day_high, high)
-            column.setTextViewText(R.id.widget_day_low, low)
-            column.setContentDescription(R.id.widget_day_high, "最高 $high")
-            column.setContentDescription(R.id.widget_day_low, "最低 $low")
+            val column = RemoteViews(context.packageName, columnLayout)
+            val dateColor = when (day.date.dayOfWeek) {
+                DayOfWeek.SATURDAY -> lowColor
+                DayOfWeek.SUNDAY -> highColor
+                else -> textColor
+            }
+            column.setTextColor(R.id.widget_day_date, dateColor)
+            column.setTextViewText(R.id.widget_day_date, formatDayDate(day.date))
+
+            val plan = dayIconPlan(day.summary, day.code)
+            val cacheKey = "day:${iconDp}:${plan.main}:${plan.join}:${plan.sub}:${plan.extraStorm}"
+            val iconBmp = bitmapCache.getOrPut(cacheKey) {
+                WidgetGraphics.dayWeatherIcon(context, iconDp, plan, quality, iconMaxPixels)
+            }
+            column.setImageViewBitmap(R.id.widget_day_icon, iconBmp)
+
+            column.setTextColor(R.id.widget_day_high, highColor)
+            column.setTextColor(R.id.widget_day_low, lowColor)
+            column.setTextViewText(R.id.widget_day_high, formatDayTemp(day.high, narrow))
+            column.setTextViewText(R.id.widget_day_low, formatDayTemp(day.low, narrow))
+
             val rain = if (day.rain.isFinite()) "${day.rain.roundToInt()}%" else "―"
+            column.setTextColor(R.id.widget_day_probability, mutedColor)
             column.setTextViewText(R.id.widget_day_probability, rain)
-            column.setContentDescription(R.id.widget_day_probability, "降水確率 $rain")
+
+            column.setContentDescription(
+                R.id.widget_day_column,
+                formatDayAccessibility(day.date, day.summary, day.code, day.high, day.low, day.rain),
+            )
             views.addView(R.id.widget_days, column)
         }
     }
@@ -497,8 +553,7 @@ internal object AdvancedWidgets {
         context: Context,
         size: SizeF,
         views: RemoteViews,
-        strip: Bitmap?,
-        radar: Bitmap?,
+        radar: WidgetRadar.Cached?,
         forecast: NativeForecast?,
         mood: WeatherCat?,
         showCat: Boolean,
@@ -509,34 +564,64 @@ internal object AdvancedWidgets {
         maxPixels: Int,
         bitmapCache: MutableMap<String, Bitmap>,
     ) {
-        val period = forecast?.let { it.widgetRain(it.localTime(now)) }
-        val image = strip ?: radar
-        val hasMap = image != null
+        val showGraph = showRadarGraph(size.width, size.height)
+        val rawMap = radar?.current
+        val hasMap = rawMap != null
         views.setViewVisibility(R.id.widget_map_column, if (hasMap) View.VISIBLE else View.GONE)
-        val outlook = forecast?.rainTimeline(now)?.summary(hours = 3)
-        views.setTextViewText(R.id.widget_weather_line, status ?: outlook ?: WidgetGraphics.weatherLine(mood))
+
+        val summary = status ?: forecast?.radarSummary(now) ?: WidgetGraphics.weatherLine(mood)
+        views.setTextViewText(R.id.widget_weather_line, summary)
+        views.setTextViewTextSize(R.id.widget_weather_line, TypedValue.COMPLEX_UNIT_SP, if (showGraph) 15f else 13f)
         renderCat(views, if (showCat) mood else null)
-        if (image != null) {
-            views.setImageViewBitmap(R.id.widget_map, image)
-            if (strip != null) views.setContentDescription(R.id.widget_map, "気象庁の雨雲画像。実況、約1時間先、約3時間先")
+
+        if (rawMap != null) {
+            val mapMaxPixels = if (showGraph) (maxPixels * 2) / 3 else maxPixels
+            val cap = maxOf(16_000f, mapMaxPixels * quality * quality)
+            val pixels = rawMap.width.toFloat() * rawMap.height.toFloat()
+            val mapBmp = if (pixels > cap) {
+                val scale = sqrt(cap / pixels)
+                val targetW = max(1, (rawMap.width * scale).roundToInt())
+                val targetH = max(1, (rawMap.height * scale).roundToInt())
+                val cacheKey = "map:${targetW}x${targetH}"
+                bitmapCache.getOrPut(cacheKey) { Bitmap.createScaledBitmap(rawMap, targetW, targetH, true) }
+            } else {
+                rawMap
+            }
+            views.setImageViewBitmap(R.id.widget_map, mapBmp)
             views.setOnClickPendingIntent(R.id.widget_map, open)
             views.setOnClickPendingIntent(R.id.widget_gsi_credit, WidgetRadar.creditIntent(context))
+            val observedAt = radar.observedAt
+            if (observedAt > 0L) {
+                views.setViewVisibility(R.id.widget_map_time, View.VISIBLE)
+                views.setTextViewText(R.id.widget_map_time, clockFormat.format(Instant.ofEpochMilli(observedAt)))
+            } else {
+                views.setViewVisibility(R.id.widget_map_time, View.GONE)
+            }
+        } else {
+            views.setViewVisibility(R.id.widget_map_time, View.GONE)
         }
-        if (strip != null) return
-        views.setViewVisibility(R.id.widget_rain_band, if (period == null) View.GONE else View.VISIBLE)
-        if (period != null) {
-            val w = size.width.roundToInt()
-            val cacheKey = "rain:$w:$hasMap"
+
+        val showChart = showGraph && forecast != null
+        views.setViewVisibility(R.id.widget_rain_band, if (showChart) View.VISIBLE else View.GONE)
+        if (showChart) {
+            val chart = forecast.radarBarChart(now)
+            val graphWidth = (size.width * 0.52f - 14f).roundToInt().coerceAtLeast(96)
+            val graphHeight = (size.height - 62f).roundToInt().coerceAtLeast(36)
+            val chartMaxPixels = maxOf(16_000, maxPixels / 3)
+            val cacheKey = "radarChart:${graphWidth}x${graphHeight}"
             val bmp = bitmapCache.getOrPut(cacheKey) {
-                WidgetGraphics.rain(context, w, period, hasMap, quality, maxPixels)
+                WidgetGraphics.radarChart(context, graphWidth, graphHeight, chart, quality, chartMaxPixels)
             }
             views.setImageViewBitmap(R.id.widget_rain_band, bmp)
-            views.setContentDescription(R.id.widget_rain_band, when {
-                period.all { it == null } -> "雨量データなし"
-                period.any { it != null && it > 0 } -> "1時間前から3時間後までの雨量、濃いほど強い雨"
-                period.any { it == null } -> "取得した時間帯は雨なし。一部の時間帯はデータなし"
-                else -> "1時間前から3時間後まで雨なし"
-            })
+            views.setContentDescription(
+                R.id.widget_rain_band,
+                when {
+                    chart.bars.all { it.rainRate == null && it.snowRate == null } -> "降水データなし"
+                    chart.bars.any { (it.snowRate ?: 0.0) >= 0.05 } -> "1時間前から3時間後までの雨と雪の棒グラフ"
+                    chart.bars.any { (it.rainRate ?: 0.0) >= 0.05 } -> "1時間前から3時間後までの雨量の棒グラフ"
+                    else -> "1時間前から3時間後まで降水なし"
+                },
+            )
         }
     }
 
@@ -569,7 +654,7 @@ internal object AdvancedWidgets {
                 WidgetGraphics.rainTimeline(context, graphWidth, graphHeight, timeline, quality, maxPixels)
             }
             views.setImageViewBitmap(R.id.widget_rain_timeline, bmp)
-            views.setContentDescription(R.id.widget_rain_timeline, "これから2時間とその先12時間の雨量。棒が高いほど強い雨、斜線は欠測")
+            views.setContentDescription(R.id.widget_rain_timeline, "これから2時間とその先12時間の雨量・雪量。棒が高いほど強く、斜線は欠測")
         }
     }
 }

@@ -4,8 +4,10 @@
     <color name="widget_border">#3F51D8</color>
     <color name="widget_text">#191E43</color>
     <color name="widget_muted">#424F81</color>
-    <color name="widget_high">#A72D43</color>
+    <color name="widget_high">#CC3B24</color>
     <color name="widget_low">#155BA5</color>
+    <color name="widget_snow_fill">#E8F4FF</color>
+    <color name="widget_snow_stroke">#5294D0</color>
     <color name="widget_grid">#CACFE8</color>
     <color name="widget_zero_line">#7A85B5</color>
     <color name="widget_subzero">#1E457ED3</color>

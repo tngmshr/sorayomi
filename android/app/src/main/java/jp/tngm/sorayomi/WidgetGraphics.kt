@@ -13,6 +13,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal enum class WidgetIcon(val image: Int) {
     SUN(R.drawable.widget_sun), PARTLY(R.drawable.widget_partly), CLOUD(R.drawable.widget_cloud),
@@ -29,6 +30,15 @@ internal fun widgetIcon(code: Int, daylight: Boolean = true): WidgetIcon = when 
     in 71..77, 85, 86 -> WidgetIcon.SNOW
     in 95..99 -> WidgetIcon.STORM
     else -> WidgetIcon.MISSING
+}
+
+private fun dayIconRes(kind: DayIconKind): Int = when (kind) {
+    DayIconKind.SUN -> R.drawable.day_sun
+    DayIconKind.CLOUD -> R.drawable.day_cloud
+    DayIconKind.RAIN -> R.drawable.day_rain
+    DayIconKind.SNOW -> R.drawable.day_snow
+    DayIconKind.STORM -> R.drawable.day_storm
+    DayIconKind.MISSING -> R.drawable.widget_missing
 }
 
 internal object WidgetGraphics {
@@ -48,6 +58,8 @@ internal object WidgetGraphics {
             val muted = context.getColor(R.color.widget_muted)
             val accent = context.getColor(R.color.widget_border)
             val rainColor = context.getColor(R.color.widget_rain_medium)
+            val snowFill = context.getColor(R.color.widget_snow_fill)
+            val snowStroke = context.getColor(R.color.widget_snow_stroke)
             val axisSize = if (height < 76) 9.5f else 10.5f
             val valueSize = if (height < 76) 9f else 10f
             val subSize = 9f
@@ -77,8 +89,10 @@ internal object WidgetGraphics {
             val hasPop = (0..24 step step).any { formatHourProbability(series.future[it]?.precipitationProbability) != null }
             val showPop = showIcons && hasPop && rem >= popRowH
             if (showPop) rem -= popRowH
-            val hasRain = (0..24 step step).any { formatHourRain(series.future[it]?.rain) != null }
-            val showRain = showIcons && hasRain && rem >= rainRowH
+            val hasRainOrSnow = (0..24 step step).any {
+                formatHourRain(series.future[it]?.rain) != null || formatHourSnow(series.future[it]?.snow) != null
+            }
+            val showRain = showIcons && hasRainOrSnow && rem >= rainRowH
             if (showRain) rem -= rainRowH
             val showLegend = width >= 175 && rem >= legendRowH
             val bottom = (height - timeRowH - (if (showIcons) iconRowH else 0f) -
@@ -95,6 +109,48 @@ internal object WidgetGraphics {
                 if (bottom > subzeroTop) {
                     val band = Paint().apply { color = context.getColor(R.color.widget_subzero) }
                     canvas.drawRect(left, subzeroTop, right, bottom, band)
+                }
+            }
+
+            // 降水（雨・雪）の棒を気温線より背面に描画。
+            val maxBarH = (bottom - top) * 0.35f
+            val barHalfW = maxOf(1.6f, (right - left) / 24f * 0.28f)
+            val precipPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val precipStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 0.8f
+                color = snowStroke
+            }
+            fun precipHeight(amount: Double): Float {
+                if (amount <= 0.0 || !amount.isFinite()) return 0f
+                val frac = (sqrt(minOf(amount, 20.0)) / sqrt(20.0)).toFloat()
+                return maxOf(2.2f, frac * maxBarH)
+            }
+            for (index in 0..24) {
+                val hour = series.future[index] ?: continue
+                val rainAmt = hour.rain?.takeIf { it.isFinite() && it >= 0.05 } ?: 0.0
+                val snowAmt = hour.snow?.takeIf { it.isFinite() && it >= 0.05 } ?: 0.0
+                if (rainAmt <= 0.0 && snowAmt <= 0.0) continue
+                val cx = x(index)
+                val barLeft = (cx - barHalfW).coerceAtLeast(left)
+                val barRight = (cx + barHalfW).coerceAtMost(right)
+                if (barRight <= barLeft) continue
+                var stackTop = bottom
+                if (rainAmt > 0.0) {
+                    val h = precipHeight(rainAmt).coerceAtMost(maxBarH)
+                    precipPaint.color = rainColor
+                    precipPaint.alpha = 115
+                    canvas.drawRect(barLeft, stackTop - h, barRight, stackTop, precipPaint)
+                    precipPaint.alpha = 255
+                    stackTop -= h
+                }
+                if (snowAmt > 0.0 && stackTop > bottom - maxBarH) {
+                    val h = precipHeight(snowAmt).coerceAtMost(stackTop - (bottom - maxBarH))
+                    precipPaint.color = snowFill
+                    precipPaint.alpha = 215
+                    canvas.drawRect(barLeft, stackTop - h, barRight, stackTop, precipPaint)
+                    canvas.drawRect(barLeft, stackTop - h, barRight, stackTop, precipStroke)
+                    precipPaint.alpha = 255
                 }
             }
 
@@ -258,10 +314,13 @@ internal object WidgetGraphics {
                     subBaseline += popRowH
                 }
                 if (showRain) {
-                    formatHourRain(sample?.rain)?.let { rainLabel ->
-                        subPaint.color = rainColor
-                        val rainW = subPaint.measureText(rainLabel)
-                        canvas.drawText(rainLabel, middle.coerceIn(left + rainW / 2f, width - 2f - rainW / 2f), subBaseline, subPaint)
+                    val rainLabel = formatHourRain(sample?.rain)
+                    val snowLabel = formatHourSnow(sample?.snow)
+                    val label = rainLabel ?: snowLabel
+                    if (label != null) {
+                        subPaint.color = if (rainLabel != null) rainColor else snowStroke
+                        val w = subPaint.measureText(label)
+                        canvas.drawText(label, middle.coerceIn(left + w / 2f, width - 2f - w / 2f), subBaseline, subPaint)
                     }
                 }
             }
@@ -284,60 +343,238 @@ internal object WidgetGraphics {
         }
     }
 
-    fun rain(
+    fun radarChart(
         context: Context,
-        widgetWidth: Int,
-        period: List<Double?>,
-        hasMap: Boolean,
+        chartWidth: Int,
+        chartHeight: Int,
+        chart: RadarBarChart,
         quality: Float = 1f,
         maxPixels: Int = DEFAULT_MAX_PIXELS,
     ): Bitmap {
-        val width = (if (hasMap) (widgetWidth - 15) / 2 - 6 else widgetWidth - 16).coerceIn(90, 640)
-        return bitmap(context, width, 47, maxPixels, quality) { canvas ->
-            val text = textPaint(context.getColor(R.color.widget_muted), 10f)
+        val width = chartWidth.coerceAtLeast(96)
+        val height = chartHeight.coerceAtLeast(36)
+        return bitmap(context, width, height, maxPixels, quality) { canvas ->
+            val textColor = context.getColor(R.color.widget_text)
+            val muted = context.getColor(R.color.widget_muted)
+            val rainColor = context.getColor(R.color.widget_rain_medium)
+            val snowFill = context.getColor(R.color.widget_snow_fill)
+            val snowStroke = context.getColor(R.color.widget_snow_stroke)
+            val gridColor = context.getColor(R.color.widget_grid)
+
+            val axisFont = 11f
+            val axisPaint = textPaint(muted, axisFont)
+            val refPaint = textPaint(muted, 9f)
+            val popPaint = textPaint(muted, 9.5f).apply { textAlign = Paint.Align.CENTER }
+            val snowMarkPaint = textPaint(snowStroke, 8.5f).apply { textAlign = Paint.Align.CENTER }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            val names = listOf("−1h", "現在", "+1h", "+2h", "+3h")
-            val left = 3f
-            val span = width - left * 2
-            val bandTop = 14f
-            val bandBottom = if (hasMap) 30f else 33f
-            val cell = span / period.size
-            val anyWet = period.any { it != null && it >= 0.1 }
-            val caption = when {
-                period.all { it == null } -> "雨量データなし"
-                anyWet && period.any { it == null } -> "雨量（一部欠測）"
-                anyWet -> "雨量（濃いほど強い）"
-                period.any { it == null } -> "一部の時間帯は欠測"
-                else -> "雨なし"
+            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 0.9f
             }
-            canvas.drawText(caption, left, 10.5f, text)
-            period.forEachIndexed { index, intensity ->
-                val x = left + index * cell
-                paint.color = context.getColor(when {
-                    intensity == null -> R.color.widget_grid
-                    intensity < 0.1 -> R.color.widget_rain_dry
-                    intensity < 2 -> R.color.widget_rain_light
-                    intensity < 8 -> R.color.widget_rain_medium
-                    else -> R.color.widget_rain_heavy
-                })
-                canvas.drawRect(x, bandTop, x + cell, bandBottom, paint)
-                if (intensity == null) {
-                    paint.color = text.color
-                    paint.strokeWidth = 1.0f
-                    canvas.drawLine(x + 1f, bandBottom - 2, x + cell - 1f, bandTop + 2, paint)
+
+            val top = 11f
+            val axisSpace = 16f
+            val bottom = (height - axisSpace).coerceAtLeast(top + 18f)
+            val plotH = bottom - top
+            val left = 4f
+            val right = width - 4f
+            val span = (right - left).coerceAtLeast(40f)
+            fun x(minute: Int): Float = left + span * (minute + 60f) / 240f
+            fun yForRate(rate: Double): Float = bottom - radarBarHeightFraction(rate) * plotH
+
+            // 1 / 10 / 20 mm/h の薄い点線と分かりやすい区分ラベル。
+            val thresholds = listOf(
+                1.0 to "1 弱い",
+                10.0 to "10 やや強い",
+                20.0 to "20 強い",
+            )
+            linePaint.color = gridColor
+            linePaint.pathEffect = DashPathEffect(floatArrayOf(2.5f, 2.5f), 0f)
+            refPaint.textAlign = Paint.Align.LEFT
+            for ((rate, label) in thresholds) {
+                val ty = yForRate(rate)
+                if (ty < top + 2f || ty > bottom - 4f) continue
+                canvas.drawLine(left, ty, right, ty, linePaint)
+                if (plotH >= 32f) {
+                    canvas.drawText(label, left + 1f, ty - 2f, refPaint)
                 }
             }
-            paint.color = text.color
-            paint.strokeWidth = 1.0f
-            for ((index, label) in names.withIndex()) {
-                val x = left + span * index / 4f
-                canvas.drawLine(x, if (index == 1) bandTop else bandBottom, x, bandBottom + 3, paint)
-                text.textAlign = when (index) {
+            linePaint.pathEffect = null
+
+            // 基線と現在時刻の縦線
+            linePaint.color = gridColor
+            linePaint.strokeWidth = 1.0f
+            canvas.drawLine(left, bottom, right, bottom, linePaint)
+            val nowX = x(0)
+            linePaint.color = textColor
+            linePaint.alpha = 170
+            linePaint.strokeWidth = 1.3f
+            canvas.drawLine(nowX, top - 2f, nowX, bottom, linePaint)
+            linePaint.alpha = 255
+
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 0.9f
+            }
+            var lastSnowMarkX = -100f
+            var anyPrecip = false
+
+            for (bar in chart.bars) {
+                val bx0 = x(bar.startMinute)
+                val bx1 = x(bar.endMinute)
+                val gap = minOf(1.2f, (bx1 - bx0) * 0.12f)
+                val l = bx0 + gap
+                val r = (bx1 - gap).coerceAtLeast(l + 0.8f)
+                val rain = bar.rainRate?.takeIf { it.isFinite() && it >= 0.05 } ?: 0.0
+                val snow = bar.snowRate?.takeIf { it.isFinite() && it >= 0.05 } ?: 0.0
+                val total = rain + snow
+                if (bar.rainRate == null && bar.snowRate == null) {
+                    paint.color = muted
+                    paint.alpha = if (bar.past) 70 else 110
+                    paint.strokeWidth = 0.9f
+                    canvas.drawLine(l, bottom - 1f, r, bottom - 4f, paint)
+                    paint.alpha = 255
+                    continue
+                }
+                if (total <= 0.0) continue
+                anyPrecip = true
+
+                val totalHeight = maxOf(3f, radarBarHeightFraction(total) * plotH).coerceAtMost(plotH)
+                val alpha = if (bar.past) 105 else 255
+                var stackTop = bottom
+                if (rain > 0.0) {
+                    val rainH = if (snow > 0.0) totalHeight * (rain / total).toFloat() else totalHeight
+                    paint.color = rainColor
+                    paint.alpha = alpha
+                    canvas.drawRect(l, stackTop - rainH, r, stackTop, paint)
+                    stackTop -= rainH
+                }
+                if (snow > 0.0) {
+                    val snowH = if (rain > 0.0) (totalHeight - (bottom - stackTop)).coerceAtLeast(1.5f) else totalHeight
+                    paint.color = snowFill
+                    paint.alpha = alpha
+                    canvas.drawRect(l, stackTop - snowH, r, stackTop, paint)
+                    borderPaint.color = snowStroke
+                    borderPaint.alpha = alpha
+                    canvas.drawRect(l, stackTop - snowH, r, stackTop, borderPaint)
+                    stackTop -= snowH
+                    val cx = (l + r) / 2f
+                    if (cx - lastSnowMarkX >= 11f && stackTop >= top + 7f) {
+                        snowMarkPaint.alpha = alpha
+                        canvas.drawText("❄", cx, stackTop - 1.5f, snowMarkPaint)
+                        lastSnowMarkX = cx
+                    }
+                }
+                paint.alpha = 255
+                borderPaint.alpha = 255
+            }
+
+            // +1, +2, +3 の軸上に降水確率を小さく表示（棒と重ならない場合）。
+            for (h in 1..3) {
+                val pop = chart.hourlyPop[h] ?: continue
+                val minute = h * 60
+                val px = x(minute)
+                val overlapMaxH = chart.bars
+                    .filter { it.endMinute > minute - 20 && it.startMinute < minute + 20 }
+                    .maxOfOrNull {
+                        val total = (it.rainRate ?: 0.0) + (it.snowRate ?: 0.0)
+                        if (total >= 0.05) maxOf(3f, radarBarHeightFraction(total) * plotH) else 0f
+                    } ?: 0f
+                if (!anyPrecip || overlapMaxH <= plotH - 13f) {
+                    val popLabel = "$pop%"
+                    val popW = popPaint.measureText(popLabel)
+                    val safeX = px.coerceIn(left + popW / 2f, right - popW / 2f)
+                    val baseY = (bottom - overlapMaxH - 3f).coerceAtLeast(top + 8f)
+                    popPaint.color = if (pop >= 50) rainColor else muted
+                    canvas.drawText(popLabel, safeX, baseY, popPaint)
+                }
+            }
+
+            // 横軸ラベルと小さな点の目盛り
+            val compactLabels = width < 175
+            val ticks = listOf(
+                -60 to (if (compactLabels) "−1h" else "−1時間"),
+                0 to "現在",
+                60 to "+1",
+                120 to "+2",
+                180 to (if (compactLabels) "+3h" else "+3時間"),
+            )
+            paint.color = muted
+            ticks.forEachIndexed { index, (minute, label) ->
+                val tx = x(minute)
+                paint.color = if (minute == 0) textColor else muted
+                canvas.drawCircle(tx, bottom, if (minute == 0) 2.0f else 1.4f, paint)
+                axisPaint.color = if (minute == 0) textColor else muted
+                axisPaint.typeface = Typeface.create("sans-serif", if (minute == 0) Typeface.BOLD else Typeface.NORMAL)
+                axisPaint.textAlign = when (index) {
                     0 -> Paint.Align.LEFT
-                    4 -> Paint.Align.RIGHT
+                    ticks.lastIndex -> Paint.Align.RIGHT
                     else -> Paint.Align.CENTER
                 }
-                canvas.drawText(label, x, 44.5f, text)
+                canvas.drawText(label, tx, height - 2.5f, axisPaint)
+            }
+        }
+    }
+
+    fun dayWeatherIcon(
+        context: Context,
+        iconDp: Int,
+        plan: DayIconPlan,
+        quality: Float = 1f,
+        maxPixels: Int = DEFAULT_MAX_PIXELS,
+    ): Bitmap {
+        val size = iconDp.coerceIn(24, 96)
+        return bitmap(context, size, size, maxPixels, quality) { canvas ->
+            fun drawIcon(kind: DayIconKind, left: Float, top: Float, iconSize: Float) {
+                val drawable = context.getDrawable(dayIconRes(kind)) ?: return
+                drawable.setBounds(
+                    left.roundToInt(),
+                    top.roundToInt(),
+                    (left + iconSize).roundToInt(),
+                    (top + iconSize).roundToInt(),
+                )
+                drawable.draw(canvas)
+            }
+
+            val s = size.toFloat()
+            val sub = plan.sub
+            when {
+                sub == null || plan.join == null -> {
+                    val m = s * 0.88f
+                    val offset = (s - m) / 2f
+                    drawIcon(plan.main, offset, offset, m)
+                }
+                plan.join == "のち" -> {
+                    val part = s * 0.54f
+                    drawIcon(plan.main, s * 0.02f, s * 0.02f, part)
+                    drawIcon(sub, s - part - s * 0.02f, s - part - s * 0.02f, part)
+                    // 小さな灰色の三角矢印（右下向き）
+                    val ax = s * 0.50f
+                    val ay = s * 0.50f
+                    val d = s * 0.10f
+                    val arrow = Path().apply {
+                        moveTo(ax + d, ay + d)
+                        lineTo(ax - d * 0.7f, ay + d * 0.35f)
+                        lineTo(ax + d * 0.35f, ay - d * 0.7f)
+                        close()
+                    }
+                    val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = context.getColor(R.color.widget_muted)
+                        style = Paint.Style.FILL
+                    }
+                    canvas.drawPath(arrow, arrowPaint)
+                }
+                else -> {
+                    // 時々・一時: 主を大きく左上、従を6割の大きさで右下に重ねる。
+                    val mainSize = s * 0.76f
+                    val subSize = mainSize * 0.60f
+                    drawIcon(plan.main, s * 0.01f, s * 0.01f, mainSize)
+                    drawIcon(sub, s - subSize - s * 0.01f, s - subSize - s * 0.01f, subSize)
+                }
+            }
+            if (plan.extraStorm) {
+                val stormSize = s * 0.42f
+                drawIcon(DayIconKind.STORM, s - stormSize - s * 0.01f, s - stormSize - s * 0.01f, stormSize)
             }
         }
     }
@@ -358,11 +595,21 @@ internal object WidgetGraphics {
             val text = textPaint(muted, labelSize)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             val wet = context.getColor(R.color.widget_rain_medium)
+            val snowFill = context.getColor(R.color.widget_snow_fill)
+            val snowStroke = context.getColor(R.color.widget_snow_stroke)
+            val snowMarkPaint = textPaint(snowStroke, 8.5f).apply { textAlign = Paint.Align.CENTER }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 0.85f
+                color = snowStroke
+            }
             val grid = context.getColor(R.color.widget_grid)
-            val maxRate = timeline.maxRainRate()
+            val maxRate = timeline.maxPrecipitationRate()
+            val allKnown = timeline.bars.all { it.rate != null } && timeline.snow.all { it.rate != null }
+            val isDry = maxRate != null && maxRate < 0.05 && allKnown
             val scale = rainTimelineScale(maxRate)
-            val showYAxis = height >= 30
-            val showHeader = height >= 36
+            val showYAxis = height >= 30 && !isDry
+            val showHeader = height >= 36 && !isDry
             val top = if (showHeader) 12f else 2f
             val baseline = height - 13.5f
             val leftMargin = if (!showYAxis) 2f else maxOf(24f, text.measureText("${formatScaleTick(scale.top)}mm/h") + 5f)
@@ -374,40 +621,79 @@ internal object WidgetGraphics {
             paint.color = grid
             paint.strokeWidth = 1.0f
             canvas.drawLine(leftMargin, baseline, width - 2f, baseline, paint)
-            canvas.drawLine(position(120), top, position(120), baseline, paint)
 
-            val ticksToDraw = if (!showYAxis) emptyList() else if (baseline - top >= 20f) scale.ticks else listOf(scale.top)
-            text.textAlign = Paint.Align.RIGHT
-            for (tick in ticksToDraw) {
-                val ty = (baseline - (tick / scale.top).toFloat() * (baseline - top)).coerceIn(top, baseline)
-                canvas.drawLine(leftMargin, ty, width - 2f, ty, paint)
-                val label = if (tick == scale.top) "${formatScaleTick(tick)}mm/h" else formatScaleTick(tick)
-                canvas.drawText(label, leftMargin - 3f, max(top + 8f, ty + 3.5f), text)
-            }
-            if (showHeader && maxRate != null && maxRate >= 0.05) {
-                val boldText = textPaint(context.getColor(R.color.widget_text), labelSize, bold = true).apply {
-                    textAlign = Paint.Align.RIGHT
+            if (isDry) {
+                if (baseline - top >= 14f) {
+                    val maxPop = timeline.maxProbability
+                    val message = if (maxPop != null && maxPop >= 50) {
+                        "量は少なめ・確率は最大${maxPop}%"
+                    } else {
+                        "雨・雪の予報なし"
+                    }
+                    text.textAlign = Paint.Align.CENTER
+                    canvas.drawText(message, leftMargin + available / 2f, (top + baseline) / 2f + 3.5f, text)
                 }
-                canvas.drawText("最大 ${formatRainRate(maxRate)}", width - 2f, 9.5f, boldText)
-            }
+            } else {
+                canvas.drawLine(position(120), top, position(120), baseline, paint)
+                val ticksToDraw = if (!showYAxis) emptyList() else if (baseline - top >= 20f) scale.ticks else listOf(scale.top)
+                text.textAlign = Paint.Align.RIGHT
+                for (tick in ticksToDraw) {
+                    val ty = (baseline - (tick / scale.top).toFloat() * (baseline - top)).coerceIn(top, baseline)
+                    canvas.drawLine(leftMargin, ty, width - 2f, ty, paint)
+                    val label = if (tick == scale.top) "${formatScaleTick(tick)}mm/h" else formatScaleTick(tick)
+                    canvas.drawText(label, leftMargin - 3f, max(top + 8f, ty + 3.5f), text)
+                }
+                if (showHeader && maxRate != null && maxRate >= 0.05) {
+                    val boldText = textPaint(context.getColor(R.color.widget_text), labelSize, bold = true).apply {
+                        textAlign = Paint.Align.RIGHT
+                    }
+                    canvas.drawText("最大 ${formatRainRate(maxRate)}", width - 2f, 9.5f, boldText)
+                }
 
-            for (bar in timeline.bars) {
-                val start = position(bar.start)
-                val end = position(bar.end)
-                val gap = minOf(1f, (end - start) / 5f)
-                val amount = bar.rate
-                if (amount == null) {
-                    paint.color = muted
-                    canvas.drawLine(start + gap, baseline - 1f, end - gap, baseline - 5f, paint)
-                } else if (amount > 0) {
-                    val barHeight = maxOf(2f, minOf(1.0, amount / scale.top).toFloat() * (baseline - top))
-                    paint.color = wet
-                    canvas.drawRect(start + gap, baseline - barHeight, end - gap, baseline, paint)
+                var lastSnowMarkX = -100f
+                val maxBarH = (baseline - top).coerceAtLeast(1f)
+                for (bar in timeline.bars) {
+                    val start = position(bar.start)
+                    val end = position(bar.end)
+                    val gap = minOf(1f, (end - start) / 5f)
+                    val l = start + gap
+                    val r = (end - gap).coerceAtLeast(l + 0.6f)
+                    val rainAmt = bar.rate
+                    val snowAmt = timeline.snow
+                        .filter { it.start < bar.end && it.end > bar.start }
+                        .mapNotNull { it.rate }
+                        .maxOrNull()
+                    if (rainAmt == null && snowAmt == null) {
+                        paint.color = muted
+                        canvas.drawLine(l, baseline - 1f, r, baseline - 5f, paint)
+                        continue
+                    }
+                    val rainVal = rainAmt?.takeIf { it > 0 } ?: 0.0
+                    val snowVal = snowAmt?.takeIf { it > 0 } ?: 0.0
+                    val total = rainVal + snowVal
+                    if (total <= 0.0) continue
+
+                    val totalHeight = maxOf(2f, minOf(1.0, total / scale.top).toFloat() * maxBarH)
+                    var stackTop = baseline
+                    if (rainVal > 0.0) {
+                        val rainH = if (snowVal > 0.0) totalHeight * (rainVal / total).toFloat() else totalHeight
+                        paint.color = wet
+                        canvas.drawRect(l, stackTop - rainH, r, stackTop, paint)
+                        stackTop -= rainH
+                    }
+                    if (snowVal > 0.0) {
+                        val snowH = if (rainVal > 0.0) (totalHeight - (baseline - stackTop)).coerceAtLeast(1.5f) else totalHeight
+                        paint.color = snowFill
+                        canvas.drawRect(l, stackTop - snowH, r, stackTop, paint)
+                        canvas.drawRect(l, stackTop - snowH, r, stackTop, borderPaint)
+                        stackTop -= snowH
+                        val cx = (l + r) / 2f
+                        if (cx - lastSnowMarkX >= 11f && stackTop >= top + 7f) {
+                            canvas.drawText("❄", cx, stackTop - 1.5f, snowMarkPaint)
+                            lastSnowMarkX = cx
+                        }
+                    }
                 }
-            }
-            if (maxRate != null && maxRate < 0.05 && timeline.bars.all { it.rate != null } && baseline - top >= 14f) {
-                text.textAlign = Paint.Align.CENTER
-                canvas.drawText("雨の予報なし", leftMargin + available / 2f, (top + baseline) / 2f + 3.5f, text)
             }
 
             val axisLabels = rainTimelineAxisLabels(timeline.now, includeMid = available >= 150f)

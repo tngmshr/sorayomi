@@ -1,5 +1,6 @@
 package jp.tngm.sorayomi
 
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
@@ -15,6 +16,7 @@ internal data class WidgetHour(
     val daylight: Boolean,
     val rain: Double? = null,
     val precipitationProbability: Int? = null,
+    val snow: Double? = null,
 )
 
 internal data class TemperatureSeries(
@@ -68,6 +70,9 @@ internal fun temperatureAxisTicks(minTemp: Double, maxTemp: Double): List<Double
 internal fun formatHourRain(mm: Double?): String? =
     mm?.takeIf { it.isFinite() && it >= 0.5 }?.let { "${it.roundToInt()}mm" }
 
+internal fun formatHourSnow(cm: Double?): String? =
+    cm?.takeIf { it.isFinite() && it >= 0.5 }?.let { "${it.roundToInt()}cm" }
+
 internal fun formatHourProbability(pop: Int?): String? =
     pop?.takeIf { it in 0..100 }?.let { "$it%" }
 
@@ -95,20 +100,6 @@ internal fun dayPrecipitationMaximum(
     return if (knownMax != null) maxOf(knownMax, daily) else daily
 }
 
-internal fun rainBand(
-    now: LocalDateTime,
-    quarterHour: Map<LocalDateTime, Double>,
-    hourly: Map<LocalDateTime, Double>,
-): List<Double?> {
-    val anchor = now.truncatedTo(ChronoUnit.HOURS).plusMinutes((now.minute / 15 * 15).toLong())
-    // 積算値は時刻で終わる区間の量。描画用にすべて mm/h に換算する。
-    return (-3L..12L).map { offset ->
-        val end = anchor.plusMinutes(offset * 15)
-        validAmount(quarterHour[end])?.times(4)
-            ?: validAmount(hourly[periodEnd(end.minusMinutes(1), 60)])
-    }
-}
-
 internal fun validAmount(value: Double?) = value?.takeIf { it.isFinite() && it >= 0 }
 
 internal fun rainAmount(rain: Double?, showers: Double?): Double? {
@@ -120,8 +111,109 @@ internal fun rainAmount(rain: Double?, showers: Double?): Double? {
 // Open-Meteo の積算値の時刻は区間の終端。区間は始端を含み、終端を含まない。
 internal fun periodStart(end: LocalDateTime, minutes: Long) = end.minusMinutes(minutes)
 
-private fun periodEnd(time: LocalDateTime, minutes: Long) =
+internal fun periodEnd(time: LocalDateTime, minutes: Long): LocalDateTime =
     time.truncatedTo(ChronoUnit.HOURS).plusMinutes((time.minute / minutes + 1) * minutes)
+
+internal const val RADAR_CHART_MAX_RATE = 30.0
+
+internal fun radarBarHeightFraction(rate: Double): Float {
+    if (!rate.isFinite() || rate <= 0.0) return 0f
+    return (sqrt(minOf(rate, RADAR_CHART_MAX_RATE)) / sqrt(RADAR_CHART_MAX_RATE)).toFloat()
+}
+
+internal data class RadarBar(
+    val startMinute: Int,
+    val endMinute: Int,
+    val rainRate: Double?,
+    val snowRate: Double?,
+    val isQuarter: Boolean,
+    val past: Boolean,
+)
+
+internal data class RadarBarChart(
+    val bars: List<RadarBar>,
+    val hourlyPop: Map<Int, Int>,
+)
+
+internal fun radarChartBars(
+    reference: LocalDateTime,
+    quarterRain: Map<LocalDateTime, Double>,
+    quarterSnow: Map<LocalDateTime, Double>,
+    hourlyRain: Map<LocalDateTime, Double>,
+    hourlySnow: Map<LocalDateTime, Double>,
+    hourlyPop: Map<LocalDateTime, Double> = emptyMap(),
+): RadarBarChart {
+    val now = reference.truncatedTo(ChronoUnit.MINUTES)
+    val windowStart = now.minusHours(1)
+    val windowEnd = now.plusHours(3)
+    val bars = mutableListOf<RadarBar>()
+
+    fun appendSplit(from: LocalDateTime, finish: LocalDateTime, rainRate: Double?, snowRate: Double?, isQuarter: Boolean) {
+        if (from >= finish) return
+        if (from < now && finish > now) {
+            bars += RadarBar(
+                ChronoUnit.MINUTES.between(now, from).toInt(),
+                0,
+                rainRate,
+                snowRate,
+                isQuarter,
+                past = true,
+            )
+            bars += RadarBar(
+                0,
+                ChronoUnit.MINUTES.between(now, finish).toInt(),
+                rainRate,
+                snowRate,
+                isQuarter,
+                past = false,
+            )
+        } else {
+            bars += RadarBar(
+                ChronoUnit.MINUTES.between(now, from).toInt(),
+                ChronoUnit.MINUTES.between(now, finish).toInt(),
+                rainRate,
+                snowRate,
+                isQuarter,
+                past = finish <= now,
+            )
+        }
+    }
+
+    var cursor = windowStart
+    while (cursor < windowEnd) {
+        val qEnd = periodEnd(cursor, 15)
+        val hEnd = periodEnd(cursor, 60)
+        val qRain = validAmount(quarterRain[qEnd])
+        val qSnow = validAmount(quarterSnow[qEnd])
+        if (qRain != null || qSnow != null) {
+            val finish = minOf(windowEnd, qEnd)
+            appendSplit(cursor, finish, qRain?.times(4.0), qSnow?.times(4.0), isQuarter = true)
+            cursor = finish
+        } else {
+            val hourLimit = minOf(windowEnd, hEnd)
+            var next = qEnd
+            while (next < hourLimit) {
+                val nextQEnd = periodEnd(next, 15)
+                if (validAmount(quarterRain[nextQEnd]) != null || validAmount(quarterSnow[nextQEnd]) != null) break
+                next = nextQEnd
+            }
+            val finish = minOf(hourLimit, next)
+            val hRain = validAmount(hourlyRain[hEnd])
+            val hSnow = validAmount(hourlySnow[hEnd])
+            appendSplit(cursor, finish, hRain, hSnow, isQuarter = false)
+            cursor = finish
+        }
+    }
+
+    val pops = buildMap {
+        for (h in 1..3) {
+            val end = periodEnd(now.plusMinutes(h * 60L - 30L), 60)
+            val pop = hourlyPop[end]?.takeIf { it.isFinite() && it in 0.0..100.0 }?.roundToInt()
+            if (pop != null) put(h, pop)
+        }
+    }
+    return RadarBarChart(bars, pops)
+}
 
 internal data class RainBar(
     val start: Int, val end: Int, val rate: Double?, val near: Boolean,
@@ -152,19 +244,74 @@ internal fun rainTimelineAxisLabels(now: LocalDateTime, includeMid: Boolean = tr
     add(840 to "${now.plusHours(14).hour}時")
 }
 
+internal fun rainNoticeTitle(placeName: String, body: String): String = when {
+    body.contains("雨か雪") -> "${placeName}はまもなく雨か雪"
+    body.contains("雪") -> "${placeName}はまもなく雪"
+    else -> "${placeName}の雨予報"
+}
+
+internal fun tomorrowUmbrellaMessage(rain: Double?, snow: Double?, probability: Double): String? {
+    if (!probability.isFinite() || probability !in 70.0..100.0) return null
+    val hasRain = rain != null && rain.isFinite() && rain >= 0.1
+    val hasSnow = snow != null && snow.isFinite() && snow >= 0.5
+    val pop = probability.roundToInt()
+    return when {
+        hasRain && hasSnow -> "明日は雨や雪の見込み。傘と滑りにくい靴を。降水確率は最大${pop}%。"
+        hasSnow -> "明日は雪の見込み。傘と滑りにくい靴を。降水確率は最大${pop}%。"
+        hasRain -> "明日は雨の予報です。降水確率は最大${pop}%。"
+        else -> null
+    }
+}
+
 internal data class RainTimeline(
     val now: LocalDateTime, val bars: List<RainBar>, val wetNow: Boolean,
     val snow: List<RainBar> = emptyList(), val snowNow: Boolean = false,
     val currentRainKnown: Boolean = true,
+    val currentSnowKnown: Boolean = currentRainKnown,
+    val maxProbability: Int? = null,
 ) {
     fun rainNotice(): String? {
-        if (wetNow || !currentRainKnown) return null
-        val first = bars.firstOrNull { it.start < 60 && it.wet } ?: return null
-        return periodMessage(first, "雨", 1)
+        if (wetNow || snowNow || (!currentRainKnown && !currentSnowKnown)) return null
+        val firstRain = bars.firstOrNull { it.start < 60 && it.wet }
+        val firstSnow = snow.firstOrNull { it.start < 60 && (it.rate ?: 0.0) > 0 }
+        return when {
+            firstRain != null && firstSnow != null -> {
+                val earliest = if (firstRain.start <= firstSnow.start) firstRain else firstSnow
+                periodMessage(earliest, "雨か雪", 1)
+            }
+            firstRain != null -> periodMessage(firstRain, "雨", 1)
+            firstSnow != null -> periodMessage(firstSnow, "雪", 1)
+            else -> null
+        }
     }
 
     fun maxRainRate(hours: Int = 14): Double? =
         bars.takeWhile { it.start < hours * 60 }.mapNotNull { it.rate }.maxOrNull()
+
+    fun maxPrecipitationRate(hours: Int = 14): Double? {
+        val limit = hours * 60
+        val rainBars = bars.filter { it.start < limit }
+        val snowBars = snow.filter { it.start < limit }
+        var maxRate: Double? = null
+        for (bar in rainBars) {
+            val r = bar.rate
+            val s = snowBars.filter { it.start < bar.end && it.end > bar.start }.mapNotNull { it.rate }.maxOrNull()
+            val combined = when {
+                r != null && s != null -> r + s
+                r != null -> r
+                s != null -> s
+                else -> continue
+            }
+            if (maxRate == null || combined > maxRate) maxRate = combined
+        }
+        if (maxRate == null) {
+            maxRate = snowBars.mapNotNull { it.rate }.maxOrNull()
+        } else {
+            val snowOnly = snowBars.mapNotNull { it.rate }.maxOrNull()
+            if (snowOnly != null && snowOnly > maxRate) maxRate = snowOnly
+        }
+        return maxRate
+    }
 
     fun summary(hours: Int = 14): String {
         val period = bars.takeWhile { it.start < hours * 60 }
@@ -178,6 +325,20 @@ internal data class RainTimeline(
         if (period.none { it.rate != null }) return "雨量データなし"
         if (period.any { it.rate == null }) return "一部の時間帯は雨量データなし"
         return "この先${hours}時間は雨の心配は小さめ"
+    }
+
+    fun radarSummary(maxPop: Int? = null, snowLikely: Boolean = false, hours: Int = 3): String {
+        val period = bars.takeWhile { it.start < hours * 60 }
+        val firstRain = period.firstOrNull { it.wet }
+        val firstSnow = snow.firstOrNull { it.start < hours * 60 && (it.rate ?: 0.0) > 0 }
+        if (wetNow || snowNow || firstRain != null || firstSnow != null) return summary(hours)
+        if (maxPop != null && maxPop >= 50) {
+            val kind = if (snowLikely) "雪" else "雨"
+            return "${kind}が降る可能性あり（${maxPop}%）"
+        }
+        if (period.none { it.rate != null }) return "雨量データなし"
+        if (period.any { it.rate == null }) return "一部の時間帯は雨量データなし"
+        return "${hours}時間は雨の心配なし"
     }
 
     fun timelineSummary(hours: Int = 14): String {
@@ -203,11 +364,15 @@ internal data class RainTimeline(
             val start = startLabel(firstSnow)
             return if (start == "いま") "いま雪の予報" else "${start}雪"
         }
-        if (period.none { it.rate != null }) return "雨量データなし"
+        if (period.none { it.rate != null } && snow.takeWhile { it.start < hours * 60 }.none { it.rate != null }) return "雨量データなし"
         // 棒グラフには出る弱い雨を「予報なし」と言い切らない。
         if (peak != null) return "この先${hours}時間 ごく弱い雨$peakText"
+        val snowPeak = snow.takeWhile { it.start < hours * 60 }.mapNotNull { it.rate }.maxOrNull()?.takeIf { it >= 0.05 }
+        if (snowPeak != null) return "この先${hours}時間 ごく弱い雪"
         if (period.any { it.rate == null }) return "一部の時間帯は雨量データなし"
-        return "この先${hours}時間 雨の予報なし"
+        val maxPop = maxProbability
+        if (maxPop != null && maxPop >= 50) return "この先${hours}時間 量は少なめ・確率は最大${maxPop}%"
+        return "この先${hours}時間 雨・雪の予報なし"
     }
 
     private fun periodMessage(bar: RainBar, kind: String, hours: Int): String {
@@ -252,4 +417,163 @@ internal fun rainTimeline(
         }
     }
     return RainTimeline(now, bars, wetNow)
+}
+
+internal enum class DayWeatherKind(val key: String, val jp: String) {
+    SUN("sun", "晴れ"),
+    CLOUD("cloud", "くもり"),
+    RAIN("rain", "雨"),
+    SNOW("snow", "雪"),
+}
+
+internal data class DayWeather(
+    val main: DayWeatherKind,
+    val join: String?,
+    val sub: DayWeatherKind?,
+    val thunder: Boolean,
+) {
+    val label: String get() = if (join != null && sub != null) "${main.jp}${join}${sub.jp}" else main.jp
+    val accessibilityLabel: String get() = if (thunder) "${label}、雷の可能性" else label
+}
+
+internal fun dayWeatherKind(code: Int?): DayWeatherKind? = when (code) {
+    0, 1, 2 -> DayWeatherKind.SUN
+    3, 45, 48 -> DayWeatherKind.CLOUD
+    in 71..77, 85, 86 -> DayWeatherKind.SNOW
+    in 51..67, in 80..82, in 95..99 -> DayWeatherKind.RAIN
+    else -> null
+}
+
+internal fun dayWeather(codes: List<Int?>): DayWeather? {
+    val padded = List(18) { index -> codes.getOrNull(index) }
+    val kinds = padded.map(::dayWeatherKind)
+    val totalValid = kinds.count { it != null }
+    if (totalValid < 6) return null
+
+    val thunder = padded.any { it != null && it in 95..99 }
+
+    fun count(list: List<DayWeatherKind?>, kind: DayWeatherKind): Int = list.count { it == kind }
+
+    fun halfSummary(slice: List<DayWeatherKind?>): DayWeatherKind? {
+        val sun = count(slice, DayWeatherKind.SUN)
+        val cloud = count(slice, DayWeatherKind.CLOUD)
+        val rain = count(slice, DayWeatherKind.RAIN)
+        val snow = count(slice, DayWeatherKind.SNOW)
+        if (sun + cloud + rain + snow == 0) return null
+        return if (rain + snow >= 3) {
+            if (snow >= rain) DayWeatherKind.SNOW else DayWeatherKind.RAIN
+        } else {
+            if (sun >= cloud) DayWeatherKind.SUN else DayWeatherKind.CLOUD
+        }
+    }
+
+    val rawFirst = halfSummary(kinds.subList(0, 9))
+    val rawSecond = halfSummary(kinds.subList(9, 18))
+    val first = rawFirst ?: rawSecond ?: return null
+    val second = rawSecond ?: rawFirst ?: return null
+
+    val sunAll = count(kinds, DayWeatherKind.SUN)
+    val cloudAll = count(kinds, DayWeatherKind.CLOUD)
+    val rainAll = count(kinds, DayWeatherKind.RAIN)
+    val snowAll = count(kinds, DayWeatherKind.SNOW)
+
+    fun isSky(kind: DayWeatherKind) = kind == DayWeatherKind.SUN || kind == DayWeatherKind.CLOUD
+
+    if (isSky(first) && isSky(second) && (rainAll > 0 || snowAll > 0)) {
+        val main = if (sunAll >= cloudAll) DayWeatherKind.SUN else DayWeatherKind.CLOUD
+        val sub = if (snowAll >= rainAll) DayWeatherKind.SNOW else DayWeatherKind.RAIN
+        return DayWeather(main, "一時", sub, thunder)
+    }
+    if (first != second) {
+        return DayWeather(first, "のち", second, thunder)
+    }
+    if (isSky(first)) {
+        val other = if (first == DayWeatherKind.SUN) DayWeatherKind.CLOUD else DayWeatherKind.SUN
+        val otherCount = if (other == DayWeatherKind.SUN) sunAll else cloudAll
+        return if (otherCount >= 4) DayWeather(first, "時々", other, thunder)
+        else DayWeather(first, null, null, thunder)
+    }
+    val other = if (first == DayWeatherKind.RAIN) DayWeatherKind.SNOW else DayWeatherKind.RAIN
+    val otherCount = if (other == DayWeatherKind.RAIN) rainAll else snowAll
+    return if (otherCount >= 2) DayWeather(first, "時々", other, thunder)
+    else DayWeather(first, null, null, thunder)
+}
+
+internal enum class DayIconKind { SUN, CLOUD, RAIN, SNOW, STORM, MISSING }
+
+internal data class DayIconPlan(
+    val main: DayIconKind,
+    val join: String?,
+    val sub: DayIconKind?,
+    val extraStorm: Boolean = false,
+)
+
+private fun DayWeatherKind.toIcon(): DayIconKind = when (this) {
+    DayWeatherKind.SUN -> DayIconKind.SUN
+    DayWeatherKind.CLOUD -> DayIconKind.CLOUD
+    DayWeatherKind.RAIN -> DayIconKind.RAIN
+    DayWeatherKind.SNOW -> DayIconKind.SNOW
+}
+
+internal fun dayIconPlan(summary: DayWeather?, fallbackCode: Int): DayIconPlan {
+    if (summary == null) {
+        val fallback = if (fallbackCode in 95..99) DayIconKind.STORM
+        else dayWeatherKind(fallbackCode)?.toIcon() ?: DayIconKind.MISSING
+        return DayIconPlan(fallback, null, null, extraStorm = false)
+    }
+    var main = summary.main.toIcon()
+    var sub = summary.sub?.toIcon()
+    var extraStorm = false
+    if (summary.thunder) {
+        when {
+            sub == DayIconKind.RAIN -> sub = DayIconKind.STORM
+            main == DayIconKind.RAIN -> main = DayIconKind.STORM
+            else -> extraStorm = true
+        }
+    }
+    return DayIconPlan(main, summary.join, sub, extraStorm)
+}
+
+private fun dayOfWeekShortJp(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
+    DayOfWeek.MONDAY -> "月"
+    DayOfWeek.TUESDAY -> "火"
+    DayOfWeek.WEDNESDAY -> "水"
+    DayOfWeek.THURSDAY -> "木"
+    DayOfWeek.FRIDAY -> "金"
+    DayOfWeek.SATURDAY -> "土"
+    DayOfWeek.SUNDAY -> "日"
+}
+
+private fun dayOfWeekLongJp(dayOfWeek: DayOfWeek): String = "${dayOfWeekShortJp(dayOfWeek)}曜日"
+
+internal fun formatDayDate(date: LocalDate): String =
+    "${date.monthValue}/${date.dayOfMonth}(${dayOfWeekShortJp(date.dayOfWeek)})"
+
+internal fun formatDayTemp(value: Double, narrow: Boolean): String =
+    if (value.isFinite()) "${value.roundToInt()}${if (narrow) "°" else "℃"}" else "―"
+
+internal fun formatDayAccessibility(
+    date: LocalDate,
+    summary: DayWeather?,
+    fallbackCode: Int,
+    high: Double,
+    low: Double,
+    pop: Double,
+): String {
+    val dateText = "${date.monthValue}月${date.dayOfMonth}日 ${dayOfWeekLongJp(date.dayOfWeek)}"
+    val weatherText = summary?.accessibilityLabel
+        ?: weatherName(fallbackCode).substringAfter(' ', missingDelimiterValue = weatherName(fallbackCode)).trim()
+    val highText = if (high.isFinite()) "最高${high.roundToInt()}度" else "最高不明"
+    val lowText = if (low.isFinite()) "最低${low.roundToInt()}度" else "最低不明"
+    val popText = if (pop.isFinite()) "降水確率${pop.roundToInt()}%" else "降水確率不明"
+    return "$dateText、$weatherText、$highText、$lowText、$popText"
+}
+
+internal fun fourDayIconDp(widthDp: Float, heightDp: Float, compact: Boolean): Int {
+    val byWidth = ((widthDp - 16f) / 4f - 6f).roundToInt()
+    return if (compact) {
+        minOf((heightDp - 44f).roundToInt(), byWidth).coerceIn(24, 34)
+    } else {
+        minOf((heightDp - 68f).roundToInt(), byWidth).coerceIn(36, 62)
+    }
 }

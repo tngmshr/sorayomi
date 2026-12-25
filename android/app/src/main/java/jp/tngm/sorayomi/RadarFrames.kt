@@ -7,9 +7,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.Locale
-import kotlin.math.abs
 
-private const val HOUR_SECONDS = 3600L
 private val radarTimestamp = DateTimeFormatter.ofPattern("uuuuMMddHHmmss", Locale.ROOT)
     .withResolverStyle(ResolverStyle.STRICT)
 
@@ -33,80 +31,91 @@ internal fun radarFrames(entries: JSONArray, element: String): List<RadarFrame> 
             item.optString("member", if (element == "rasrf") "" else "none"))
     }
 
-// Web の radar-forecast.js と同じ初期時刻・リードタイムの選び方。
-internal fun selectForecastFrames(frames: List<RadarFrame>, cutoff: Instant): List<RadarFrame> {
-    val byTime = mutableMapOf<Instant, RadarFrame>()
-    val nearByLead = mutableMapOf<Long, RadarFrame>()
-    val newestFirst = frames.sortedWith(compareByDescending<RadarFrame> { it.baseTime }
-        .thenByDescending { it.member == "immed" })
-    for (frame in newestFirst) {
-        val seconds = frame.validTime.epochSecond - frame.baseTime.epochSecond
-        if (seconds % HOUR_SECONDS != 0L || frame.baseTime > cutoff || frame.validTime <= cutoff) continue
-        val lead = seconds / HOUR_SECONDS
-        val short = lead in 1L..6L && (frame.member == "immed" || frame.member == "none")
-        val long = lead in 7L..15L && frame.member == "none" && frame.baseTime.epochSecond % HOUR_SECONDS == 0L
-        if (short || long) byTime.putIfAbsent(frame.validTime, frame)
-        if (short) nearByLead.putIfAbsent(lead, frame)
-    }
-    val candidates = byTime.values.sortedBy { it.validTime }
-    val near = nearByLead.values.map { it.validTime }.distinct().sorted()
-    val far = candidates.map { it.validTime }.filter { it > (near.lastOrNull() ?: cutoff) }
-    return buildList {
-        var previous = cutoff
-        for (valid in near + far) {
-            while (valid > previous.plusSeconds(HOUR_SECONDS)) {
-                val between = candidates.filter { it.validTime > previous && it.validTime < valid }
-                val bridge = between.findLast { it.validTime <= previous.plusSeconds(HOUR_SECONDS) }
-                    ?: between.firstOrNull() ?: break
-                add(bridge)
-                previous = bridge.validTime
+internal fun showRadarGraph(width: Float, height: Float): Boolean = width >= 220f && height >= 105f
+
+internal fun fillPrefecture(
+    width: Int,
+    height: Int,
+    startX: Int,
+    startY: Int,
+    isLand: BooleanArray,
+    isBorder: BooleanArray,
+): BooleanArray {
+    val size = width * height
+    val filled = BooleanArray(size)
+    if (width <= 0 || height <= 0 || startX !in 0 until width || startY !in 0 until height) return filled
+    if (isLand.size < size || isBorder.size < size) return filled
+
+    fun passable(index: Int): Boolean = isLand[index] && !isBorder[index]
+
+    var seed = startY * width + startX
+    if (!passable(seed)) {
+        if (!isBorder[seed]) return filled
+        var bestIndex = -1
+        var bestDist2 = Int.MAX_VALUE
+        for (radius in 1..16) {
+            if (radius * radius >= bestDist2) break
+            val minY = (startY - radius).coerceAtLeast(0)
+            val maxY = (startY + radius).coerceAtMost(height - 1)
+            val minX = (startX - radius).coerceAtLeast(0)
+            val maxX = (startX + radius).coerceAtMost(width - 1)
+            for (y in minY..maxY) {
+                for (x in minX..maxX) {
+                    val dy = y - startY
+                    val dx = x - startX
+                    if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) != radius) continue
+                    val idx = y * width + x
+                    if (!passable(idx)) continue
+                    val dist2 = dx * dx + dy * dy
+                    if (dist2 < bestDist2) {
+                        bestDist2 = dist2
+                        bestIndex = idx
+                    }
+                }
             }
-            add(byTime.getValue(valid))
-            previous = valid
+        }
+        if (bestIndex < 0) return filled
+        seed = bestIndex
+    }
+
+    val queue = IntArray(size)
+    var head = 0
+    var tail = 0
+    filled[seed] = true
+    queue[tail++] = seed
+
+    while (head < tail) {
+        val current = queue[head++]
+        val x = current % width
+        val y = current / width
+        if (x > 0) {
+            val next = current - 1
+            if (!filled[next] && passable(next)) {
+                filled[next] = true
+                queue[tail++] = next
+            }
+        }
+        if (x + 1 < width) {
+            val next = current + 1
+            if (!filled[next] && passable(next)) {
+                filled[next] = true
+                queue[tail++] = next
+            }
+        }
+        if (y > 0) {
+            val next = current - width
+            if (!filled[next] && passable(next)) {
+                filled[next] = true
+                queue[tail++] = next
+            }
+        }
+        if (y + 1 < height) {
+            val next = current + width
+            if (!filled[next] && passable(next)) {
+                filled[next] = true
+                queue[tail++] = next
+            }
         }
     }
-}
-
-internal fun miniRadarForecast(frames: List<RadarFrame>, observed: Instant, cutoff: Instant): List<RadarFrame> =
-    closestPanels(selectForecastFrames(frames, cutoff), observed)
-
-private fun closestPanels(frames: List<RadarFrame>, observed: Instant): List<RadarFrame> {
-    // 短時間予報は前1時間の雨量。目標時刻を含む区間を優先する。
-    val panels = listOf(1L, 3L).mapNotNull { hour ->
-        val target = observed.plusSeconds(hour * HOUR_SECONDS)
-        fun distance(frame: RadarFrame) = abs(frame.validTime.epochSecond - target.epochSecond)
-        frames.firstOrNull { target > it.validTime.minusSeconds(HOUR_SECONDS) && target <= it.validTime }
-            ?: frames.minByOrNull(::distance)?.takeIf { distance(it) <= HOUR_SECONDS }
-    }
-    return panels.takeIf { it.size == 2 && it[0].validTime < it[1].validTime }.orEmpty()
-}
-
-internal fun useMiniRadar(width: Float, height: Float) = width >= 220 && height >= 105
-
-internal fun miniRadarPanelLabels(current: RadarFrame, forecasts: List<RadarFrame>): List<String> {
-    val now = current.validTime.atZone(japanZone)
-    val currentLabel = "今 ${now.hour}:${String.format(Locale.ROOT, "%02d", now.minute)}"
-    return listOf(currentLabel) + forecasts.mapIndexed { index, frame ->
-        val start = frame.validTime.minusSeconds(HOUR_SECONDS).atZone(japanZone)
-        val hours = if (index == 0) 1 else 3
-        // 10分ごとの予報では区間が 13:50〜14:50 のようになるため、「13時台」と丸めない。
-        val period = if (start.minute == 0) "${start.hour}時台"
-            else "${start.hour}:${String.format(Locale.ROOT, "%02d", start.minute)}〜"
-        "${hours}時間後 $period"
-    }
-}
-
-internal val miniRadarLegendSteps = listOf(
-    "1" to 0xFFA0D2FF.toInt(),
-    "5" to 0xFF218CFF.toInt(),
-    "20" to 0xFFFAF500.toInt(),
-    "50+" to 0xFFFF2800.toInt(),
-)
-
-internal fun blendRadarLegendColor(color: Int, alpha: Int = 172, base: Int = 0xFFF5F5F5.toInt()): Int {
-    val inv = 255 - alpha
-    val r = (((color ushr 16) and 0xFF) * alpha + ((base ushr 16) and 0xFF) * inv + 127) / 255
-    val g = (((color ushr 8) and 0xFF) * alpha + ((base ushr 8) and 0xFF) * inv + 127) / 255
-    val b = ((color and 0xFF) * alpha + (base and 0xFF) * inv + 127) / 255
-    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    return filled
 }
