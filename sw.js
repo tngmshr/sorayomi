@@ -1,5 +1,5 @@
 /* そらよみ サービスワーカー: アプリ本体だけを保存する（予報データは保存しない） */
-const CACHE = 'sorayomi-v1.13.1';
+const CACHE = 'sorayomi-v1.14.0';
 const SHELL = [
   './', './index.html', './style.css', './cat.js', './radar-forecast.js', './app.js', './manifest.webmanifest',
   './vendor/leaflet/leaflet.css', './vendor/leaflet/leaflet.js',

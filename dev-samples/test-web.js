@@ -630,15 +630,76 @@ test('地点名とラベルが同じ語なら重複させず、7日間タブに�
   };
   run(`state.jmaForecast = { reliabilities: { '${d2}': 'B' } }; renderWeek(daily, hourly, 0);`);
   const html = element('weekList').innerHTML;
-  assert.match(html, /<small class="tmp-label" aria-hidden="true">最高<\/small><span class="hi">14°<\/span>/);
-  assert.match(html, /<small class="tmp-label" aria-hidden="true">最低<\/small><span class="lo">6°<\/span>/);
-  assert.match(html, /<span class="nowrap">降水確率 77%<\/span>・<span class="nowrap">10\.4mm<\/span>/);
-  assert.equal((html.match(/class="bar-bounds"/g) || []).length, 1);
-  assert.match(html, /class="bar-bounds" aria-hidden="true"><span>6°<\/span><span>21°<\/span>/);
+  assert.match(html, /<span class="w-temp"><span class="lo">6°<\/span><span class="bar" aria-hidden="true"><i style="[^"]*"><\/i><\/span><span class="hi">14°<\/span><\/span>/);
+  assert.match(html, /<span class="w-pop">77%<\/span><small class="w-mm rain">10\.4mm<\/small>/);
+  assert.doesNotMatch(html, /class="bar-bounds"/);
   assert.equal(element('weekGuide').hidden, false);
-  assert.match(element('weekGuide').textContent, /6°〜21°/);
+  assert.equal(element('weekGuide').textContent, 'バーは7日間の最低6°〜最高21°の中での位置');
   assert.equal(element('weekReliability').hidden, false);
 
   run('state.jmaForecast = { reliabilities: {} }; renderWeek(daily, hourly, 0);');
   assert.equal(element('weekReliability').hidden, true);
+});
+
+test('dayWeather は共通見本ファイルの全行と一致する', () => {
+  const { context, run } = loadApp();
+  const lines = fs.readFileSync(path.join(__dirname, 'day-weather-cases.txt'), 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+  assert.ok(lines.length >= 20, `見本件数が少なすぎる: ${lines.length}`);
+  for (const line of lines) {
+    const [codesText, main, join, sub, thunderText] = line.split('|');
+    const codes = codesText.split(',').map((v) => v === '' ? null : Number(v));
+    assert.equal(codes.length, 18, `18個でない行: ${line}`);
+    context.codes = codes;
+    const actual = run('dayWeather(codes)');
+    if (main === '-') {
+      assert.equal(actual, null, `まとめなし期待: ${line}`);
+      continue;
+    }
+    assert.ok(actual, `null でない期待: ${line}`);
+    assert.equal(actual.main, main, `main 不一致: ${line}`);
+    assert.equal(actual.join ?? '-', join, `join 不一致: ${line}`);
+    assert.equal(actual.sub ?? '-', sub, `sub 不一致: ${line}`);
+    assert.equal(actual.thunder, thunderText === '1', `thunder 不一致: ${line}`);
+    if (actual.thunder) assert.match(actual.speechLabel, /、雷の可能性$/);
+    else assert.equal(actual.speechLabel, actual.label);
+  }
+  context.sampleSnow = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 73, 73, 73, 73, 73, 73];
+  assert.equal(run('dayWeather(sampleSnow).label'), '晴れのち雪');
+  context.sampleShowers = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 61, 3, 3, 3, 3, 3, 3, 3];
+  assert.equal(run('dayWeather(sampleShowers).label'), 'くもり一時雨');
+});
+
+test('1時間ごとの降水量は雨・雪・雨雪・0・欠測を正しく書き分ける', () => {
+  const { run } = loadApp();
+  assert.deepEqual(
+    JSON.parse(run("JSON.stringify(formatHourlyPrecip({ precipitation: 1.2, rain: 1.2, showers: 0, snowfall: 0 }))")),
+    { text: '1.2mm', kind: 'rain' }
+  );
+  assert.deepEqual(
+    JSON.parse(run("JSON.stringify(formatHourlyPrecip({ precipitation: 2, rain: 0, showers: 0, snowfall: 2 }))")),
+    { text: '雪 2cm', kind: 'snow' }
+  );
+  assert.deepEqual(
+    JSON.parse(run("JSON.stringify(formatHourlyPrecip({ precipitation: 0.4, rain: 0, showers: 0, snowfall: 0.4 }))")),
+    { text: '雪 0.4cm', kind: 'snow' }
+  );
+  assert.deepEqual(
+    JSON.parse(run("JSON.stringify(formatHourlyPrecip({ precipitation: 1.2, rain: 0.5, showers: 0, snowfall: 0.7 }))")),
+    { text: '雨雪 1.2mm', kind: 'snow' }
+  );
+  assert.deepEqual(
+    JSON.parse(run("JSON.stringify(formatHourlyPrecip({ precipitation: 1.2, rain: 0, showers: 0.4, snowfall: 0.8 }))")),
+    { text: '雨雪 1.2mm', kind: 'snow' }
+  );
+  assert.deepEqual(
+    JSON.parse(run("JSON.stringify(formatHourlyPrecip({ precipitation: 0, rain: 0, showers: 0, snowfall: 0 }))")),
+    { text: '0', kind: 'zero' }
+  );
+  assert.deepEqual(
+    JSON.parse(run("JSON.stringify(formatHourlyPrecip({ precipitation: null, rain: null, showers: null, snowfall: null }))")),
+    { text: '—', kind: 'none' }
+  );
 });

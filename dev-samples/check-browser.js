@@ -10,9 +10,9 @@ const now = Date.parse('2026-12-23T08:20:00+09:00');
 let axePath = process.env.AXE_PATH;
 try { axePath ??= require.resolve('axe-core'); } catch { /* 検査を省く */ }
 
-async function open(browser, { store = {}, url = '', width = 390, mock = {}, workers = 'block', permissions } = {}) {
+async function open(browser, { store = {}, url = '', width = 390, height = 844, mock = {}, workers = 'block', permissions } = {}) {
   const context = await browser.newContext({
-    viewport: { width, height: 844 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo', serviceWorkers: workers, permissions,
+    viewport: { width, height }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo', serviceWorkers: workers, permissions,
   });
   const network = await mockWeather(context, { now, ...mock });
   await context.addInitScript((data) => {
@@ -96,6 +96,73 @@ const checks = {
       assert.ok(width <= 320, `${view}: ${width}px`);
       await context.close();
     }));
+  },
+  async '1時間ごと・7日間が1画面に収まる（390x844警報なし/あり、360x740）'(browser) {
+    const cases = [
+      { width: 390, height: 844, warning: false, checkNotes: true },
+      { width: 390, height: 844, warning: true, checkNotes: true },
+      { width: 360, height: 740, warning: false, checkNotes: false },
+    ];
+    for (const c of cases) {
+      for (const view of ['hourly', 'week']) {
+        const { page, context } = await open(browser, {
+          width: c.width, height: c.height, store: { view }, mock: { warning: c.warning },
+        });
+        await page.locator('#updated', { hasText: '更新' }).waitFor();
+        const metrics = await page.evaluate((v) => {
+          const tabsTop = document.querySelector('.tabs').getBoundingClientRect().top;
+          const rows = [...document.querySelectorAll(v === 'hourly' ? '.hrow' : '.wrow')];
+          const lastBottom = rows.at(-1)?.getBoundingClientRect().bottom ?? Infinity;
+          const noteSelectors = v === 'hourly' ? ['#hourlyAccumulation'] : ['#weekGuide', '#weekReliability'];
+          const noteBottom = Math.max(0, ...noteSelectors.map((sel) => {
+            const el = document.querySelector(sel);
+            return el && !el.hidden ? el.getBoundingClientRect().bottom : 0;
+          }));
+          return {
+            count: rows.length, lastBottom, noteBottom, tabsTop,
+            scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight,
+            scrollWidth: document.documentElement.scrollWidth,
+          };
+        }, view);
+        const tag = `${c.width}x${c.height} warn=${c.warning} ${view}`;
+        assert.equal(metrics.count, view === 'hourly' ? 12 : 7, `${tag}: 行数`);
+        assert.ok(metrics.lastBottom <= metrics.tabsTop + 0.5, `${tag}: 最終行下端(${metrics.lastBottom}) > タブ上端(${metrics.tabsTop})`);
+        assert.ok(metrics.scrollWidth <= c.width, `${tag}: 横幅 ${metrics.scrollWidth}px`);
+        if (c.checkNotes) {
+          assert.ok(metrics.noteBottom <= metrics.tabsTop + 0.5, `${tag}: 注記下端(${metrics.noteBottom}) > タブ上端(${metrics.tabsTop})`);
+          assert.ok(metrics.scrollHeight <= metrics.innerHeight, `${tag}: scrollHeight(${metrics.scrollHeight}) > innerHeight(${metrics.innerHeight})`);
+        }
+        await context.close();
+      }
+    }
+  },
+  async '1時間ごとの12時間切替・再描画での保持・地点切替での復帰'(browser) {
+    const { page, context } = await open(browser, { store: { view: 'hourly' } });
+    await page.locator('#updated', { hasText: '更新' }).waitFor();
+    const btns = page.locator('.hourly-page-btn');
+    assert.equal(await btns.count(), 4);
+    assert.equal(await btns.nth(0).getAttribute('aria-pressed'), 'true');
+    assert.match(await btns.nth(0).innerText(), /今日[\s\S]*8〜19時/);
+    assert.match(await btns.nth(1).innerText(), /今日[\s\S]*20〜7時/);
+    await btns.nth(1).click();
+    assert.equal(await btns.nth(1).getAttribute('aria-pressed'), 'true');
+    assert.match(await page.locator('.hrow .t').first().innerText(), /20時/);
+    assert.match(await page.locator('.hrow.day-start .t').first().innerText(), /24日\s*0時/);
+    await page.locator('#refreshBtn').click();
+    await page.locator('#refreshBtn:not(.spin)').waitFor();
+    assert.equal(await btns.nth(1).getAttribute('aria-pressed'), 'true');
+    await page.locator('.place-chip').nth(1).click();
+    await page.locator('#refreshBtn:not(.spin)').waitFor();
+    assert.equal(await btns.nth(0).getAttribute('aria-pressed'), 'true');
+    await context.close();
+  },
+  async '雪の表記を1時間ごと・7日間に出し分ける'(browser) {
+    const { page, context } = await open(browser, { store: { view: 'hourly' }, mock: { scenario: 'snow' } });
+    await page.locator('#updated', { hasText: '更新' }).waitFor();
+    await page.locator('.mm.snow', { hasText: '雪 0.7cm' }).first().waitFor();
+    await page.locator('.tabs [data-view="week"]').click();
+    await page.locator('.w-mm.snow', { hasText: '雪 12cm' }).first().waitFor();
+    await context.close();
   },
 };
 
