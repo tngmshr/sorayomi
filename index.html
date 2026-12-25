@@ -108,14 +108,17 @@ try {
   </section>
 
   <section id="view-hourly" class="view" aria-label="1時間ごと">
-    <p id="hourlyAccumulation" class="note" hidden>降水量は表示時刻までの1時間の合計です。</p>
+    <div id="hourlyPages" class="hourly-pages" role="group" aria-label="時間帯の切り替え" hidden></div>
     <div id="hourlyList" class="hourly"></div>
+    <p id="hourlyAccumulation" class="note hourly-note" hidden>降水量は表示時刻までの1時間の合計です。</p>
   </section>
 
   <section id="view-week" class="view" aria-label="7日間">
-    <p id="weekGuide" class="note week-guide" hidden></p>
-    <p id="weekReliability" class="note week-reliability" hidden>気象庁の週間予報の信頼度：<span class="reliability">A</span>高い <span class="reliability">B</span>やや高い <span class="reliability">C</span>やや低い</p>
     <div id="weekList" class="week"></div>
+    <div id="weekNotes" class="week-notes">
+      <p id="weekGuide" class="note week-guide" hidden></p>
+      <p id="weekReliability" class="note week-reliability" hidden>信頼度 <span class="reliability">A</span>高い <span class="reliability">B</span> やや高い <span class="reliability">C</span> やや低い</p>
+    </div>
   </section>
 
   <section id="view-radar" class="view" aria-label="雨雲レーダー">

@@ -32,6 +32,7 @@ const state = {
   defaultId: store.get('defaultId', null),
   cacheById: Object.assign(Object.create(null), store.get('cacheById', {})),
   view: store.get('view', 'now'),
+  hourlyPage: 0,
   forecast: null,
   jmaForecast: null,
   warnings: null,
@@ -64,6 +65,112 @@ const WMO = {
 function wx(code, night) {
   const w = WMO[code] || ['—', '❔'];
   return { label: w[0], icon: night && w[2] ? w[2] : w[1] };
+}
+
+const DAY_WEATHER_NAMES = { sun: '晴れ', cloud: 'くもり', rain: '雨', snow: '雪' };
+const DAY_WEATHER_ICONS = { sun: '☀️', cloud: '☁️', rain: '🌧️', snow: '❄️' };
+
+function dayWeatherKind(code) {
+  if (!Number.isFinite(code)) return null;
+  if (code === 0 || code === 1 || code === 2) return 'sun';
+  if (code === 3 || code === 45 || code === 48) return 'cloud';
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 'snow';
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99)) return 'rain';
+  return null;
+}
+
+function dayWeather(codes) {
+  if (!Array.isArray(codes)) return null;
+  const items = codes.slice(0, 18);
+  const kinds = items.map(dayWeatherKind);
+  const countKinds = (list) => {
+    const counts = { sun: 0, cloud: 0, rain: 0, snow: 0, valid: 0 };
+    for (const k of list) {
+      if (!k) continue;
+      counts[k]++;
+      counts.valid++;
+    }
+    return counts;
+  };
+  const total = countKinds(kinds);
+  if (total.valid < 6) return null;
+  const halfKind = (counts) => {
+    if (!counts.valid) return null;
+    if (counts.rain + counts.snow >= 3) return counts.snow >= counts.rain ? 'snow' : 'rain';
+    return counts.sun >= counts.cloud ? 'sun' : 'cloud';
+  };
+  let first = halfKind(countKinds(kinds.slice(0, 9)));
+  let second = halfKind(countKinds(kinds.slice(9, 18)));
+  if (!first) first = second;
+  if (!second) second = first;
+  const isSky = (k) => k === 'sun' || k === 'cloud';
+  let main, join = null, sub = null;
+  if (isSky(first) && isSky(second) && total.rain + total.snow >= 1) {
+    main = total.sun >= total.cloud ? 'sun' : 'cloud';
+    join = '一時';
+    sub = total.snow >= total.rain ? 'snow' : 'rain';
+  } else if (first !== second) {
+    main = first;
+    join = 'のち';
+    sub = second;
+  } else if (isSky(first)) {
+    main = first;
+    const other = first === 'sun' ? 'cloud' : 'sun';
+    if (total[other] >= 4) { join = '時々'; sub = other; }
+  } else {
+    main = first;
+    const other = first === 'rain' ? 'snow' : 'rain';
+    if (total[other] >= 2) { join = '時々'; sub = other; }
+  }
+  const thunder = items.some((c) => Number.isFinite(c) && c >= 95 && c <= 99);
+  const label = sub ? `${DAY_WEATHER_NAMES[main]}${join}${DAY_WEATHER_NAMES[sub]}` : DAY_WEATHER_NAMES[main];
+  return { main, join, sub, thunder, label, speechLabel: thunder ? `${label}、雷の可能性` : label };
+}
+
+function dayHourlyCodes(h, date) {
+  const codes = Array(18).fill(null);
+  if (!h?.time?.length || !h?.weather_code?.length || !date) return codes;
+  for (let i = 0; i < h.time.length; i++) {
+    const time = h.time[i];
+    if (typeof time !== 'string' || time.slice(0, 10) !== date) continue;
+    const { hh } = parseLocal(time);
+    if (hh >= 6 && hh <= 23) codes[hh - 6] = precipitationWeatherCode(h, i);
+  }
+  return codes;
+}
+
+function dayWeatherSummary(d, h, i) {
+  const summarized = dayWeather(dayHourlyCodes(h, d.time[i]));
+  if (summarized) return summarized;
+  const fallback = wx(d.weather_code[i], false);
+  return { main: null, join: null, sub: null, thunder: false, icon: fallback.icon, label: fallback.label, speechLabel: fallback.label };
+}
+
+function dayWeatherIconsHtml(summary) {
+  if (!summary.main) return `<span class="w-icon-main">${summary.icon}</span>`;
+  if (!summary.sub) return `<span class="w-icon-main">${DAY_WEATHER_ICONS[summary.main]}</span>`;
+  const sep = summary.join === 'のち' ? '›' : '/';
+  return `<span class="w-icon-main">${DAY_WEATHER_ICONS[summary.main]}</span><span class="w-icon-sep">${sep}</span><span class="w-icon-sub">${DAY_WEATHER_ICONS[summary.sub]}</span>`;
+}
+
+function formatSnowCm(snow) {
+  return Math.round(snow * 10) >= 10 ? `${r0(snow)}cm` : `${r1(Math.max(0.1, snow))}cm`;
+}
+
+function formatHourlyPrecip(series, i) {
+  const value = (key) => i === undefined ? series[key] : series[key]?.[i];
+  const rain = value('rain'), showers = value('showers'), snow = value('snowfall'), mm = value('precipitation');
+  if (Number.isFinite(snow) && snow > 0) {
+    const sleet = (Number.isFinite(rain) && rain >= 0.1) || (Number.isFinite(showers) && showers >= 0.1);
+    if (sleet) {
+      const amount = Number.isFinite(mm) ? mm : (Number.isFinite(rain) ? rain : 0) + (Number.isFinite(showers) ? showers : 0);
+      return { text: `雨雪 ${r1(amount)}mm`, kind: 'snow' };
+    }
+    return { text: `雪 ${formatSnowCm(snow)}`, kind: 'snow' };
+  }
+  if (!Number.isFinite(mm)) return { text: '—', kind: 'none' };
+  if (mm < 0.05) return { text: '0', kind: 'zero' };
+  return { text: `${r1(mm)}mm`, kind: 'rain' };
 }
 
 /* ---------- 気象庁 警報・注意報（2026年5月からの新形式）のコード表 ----------
@@ -685,6 +792,8 @@ function renderForecast() {
     $('hourChart').hidden = true;
     $('lifeGuide').hidden = true;
     $('hourlyAccumulation').hidden = true;
+    $('hourlyPages').hidden = true;
+    $('hourlyPages').replaceChildren();
     $('hourlyList').replaceChildren();
     $('weekList').replaceChildren();
     $('weekGuide').hidden = true;
@@ -767,14 +876,14 @@ function renderTomorrow(f, i) {
   const d = f.daily, card = $('tomorrowCard'), date = i > 0 ? d.time[i] : null;
   card.hidden = !date;
   if (!date) return;
-  const { m, d: day, dow } = parseLocal(date), weather = wx(d.weather_code[i]);
+  const { m, d: day, dow } = parseLocal(date), weather = dayWeatherSummary(d, f.hourly, i);
   const start = Date.parse(date + 'T00:00:00Z');
   const probability = dayPrecipitationMaximum(hourlyPeriods(f.hourly, start, start + 24 * HOUR_MS), start, d.precipitation_probability_max[i]);
   const comparison = compareYesterday(d, i);
   card.dataset.date = date;
   card.innerHTML = `<span class="d">明日<small>${m}/${day}（${DOW[dow]}）</small></span>
-    <span class="i" aria-hidden="true">${weather.icon}</span>
-    <span class="w">${weather.label}<small>降水確率 ${percent(probability)}</small></span>
+    <span class="i w-icons" aria-hidden="true">${dayWeatherIconsHtml(weather)}</span>
+    <span class="w">${weather.label}${weather.thunder ? '<span class="visually-hidden">、雷の可能性</span>' : ''}<small>降水確率 ${percent(probability)}</small></span>
     <span class="tmp"><span class="hi"><span class="visually-hidden">最高</span>${r0(d.temperature_2m_max[i])}°</span> <span class="lo"><span class="visually-hidden">最低</span>${r0(d.temperature_2m_min[i])}°</span></span>
     <span class="go" aria-hidden="true">›</span>
     ${comparison ? `<small class="tomorrow-compare">今日と比べて　${comparison}</small>` : ''}`;
@@ -1179,29 +1288,65 @@ function renderLifeGuide(f, today, precipitation) {
     </article>`).join('') + (!hasPm && pmNotice ? `<article class="life-card"><h3>PM2.5</h3>${pmNotice}</article>` : '');
 }
 
+function hourlyPages(h, i0, reference = drawnForecastTime || (state.forecast ? forecastLocalTime(state.forecast) : '')) {
+  if (!h?.time?.length || i0 < 0 || i0 >= h.time.length) return [];
+  const endAll = Math.min(i0 + 48, h.time.length);
+  const todayStr = reference ? reference.slice(0, 10) : '';
+  const tomorrowStr = todayStr ? new Date(Date.parse(todayStr + 'T00:00:00Z') + 24 * HOUR_MS).toISOString().slice(0, 10) : '';
+  const pages = [];
+  for (let start = i0; start < endAll && pages.length < 4; start += 12) {
+    const end = Math.min(start + 12, endAll);
+    const first = parseLocal(h.time[start]);
+    const last = parseLocal(h.time[end - 1]);
+    const dateStr = h.time[start].slice(0, 10);
+    const dayLabel = dateStr === todayStr ? '今日' : dateStr === tomorrowStr ? '明日' : `${first.m}/${first.d}`;
+    pages.push({ start, end, dayLabel, rangeLabel: `${first.hh}〜${last.hh}時` });
+  }
+  return pages;
+}
+
 function renderHourly(h, i0) {
-  $('hourlyAccumulation').hidden = i0 < 0;
-  let html = '', lastDay = '';
-  for (let i = i0; i >= 0 && i < Math.min(i0 + 48, h.time.length); i++) {
+  const pages = hourlyPages(h, i0);
+  const pager = $('hourlyPages');
+  $('hourlyAccumulation').hidden = !pages.length;
+  pager.hidden = !pages.length;
+  if (!pages.length) {
+    pager.replaceChildren();
+    $('hourlyList').replaceChildren();
+    syncListHeight();
+    return;
+  }
+  state.hourlyPage = Math.max(0, Math.min(pages.length - 1, Number.isInteger(state.hourlyPage) ? state.hourlyPage : 0));
+  pager.innerHTML = pages.map((p, idx) => `<button type="button" class="hourly-page-btn" data-page="${idx}" aria-pressed="${idx === state.hourlyPage}"><span class="hp-day">${p.dayLabel}</span><span class="hp-range">${p.rangeLabel}</span></button>`).join('');
+  const page = pages[state.hourlyPage];
+  let rows = '';
+  for (let i = page.start; i < page.end; i++) {
     const t = parseLocal(h.time[i]);
-    const dayKey = `${t.m}/${t.d}`;
-    if (dayKey !== lastDay) {
-      if (lastDay) html += '</div>';
-      html += `<div class="day">${t.m}月${t.d}日（${DOW[t.dow]}）</div><div class="hhead"><span>時刻</span><span>天気</span><span>気温</span><span>降水<br>確率</span><span>降水量</span><span>風</span></div><div>`;
-      lastDay = dayKey;
-    }
     const ww = wx(precipitationWeatherCode(h, i), h.is_day[i] === 0);
     const prob = h.precipitation_probability[i], mm = h.precipitation[i];
+    const precip = formatHourlyPrecip(h, i);
     const direction = h.wind_direction_10m?.[i], speed = h.wind_speed_10m[i], gust = h.wind_gusts_10m?.[i];
-    html += `<div class="hrow${prob >= 50 || mm >= 0.5 ? ' rainy' : ''}" data-hour="${esc(h.time[i].slice(0, 13))}">
-      <span class="t">${t.hh}時<small class="hnow">現在</small></span>
-      <span class="weather"><span class="i" aria-hidden="true">${ww.icon}</span><span class="w">${ww.label}</span></span>
-      <span class="tp">${r0(h.temperature_2m[i])}°</span><span class="p">${percent(prob)}</span>
-      <span class="mm">${Number.isFinite(mm) ? `${r1(mm)}<small> mm</small>` : '—'}</span>
-      <span class="wd">${Number.isFinite(direction) ? windDir(direction) : '—'}<small>${Number.isFinite(speed) ? `${r1(speed)} m/s` : '—'}</small>${gust >= 10 ? `<small class="gust">瞬間 ${r0(gust)}</small>` : ''}</span></div>`;
+    const isGust = Number.isFinite(gust) && gust >= 10;
+    const arrowDeg = Number.isFinite(direction) ? Math.round(((direction % 360) + 360) % 360 + 180) : null;
+    const arrow = arrowDeg !== null
+      ? `<svg class="wind-arrow" viewBox="0 0 12 12" style="transform:rotate(${arrowDeg}deg)" aria-hidden="true"><path d="M6 1.5l3.5 7.5L6 7.2 2.5 9z" fill="currentColor"/></svg>`
+      : '';
+    const windText = Number.isFinite(direction) ? `${windDir(direction)}の風` : '風向不明';
+    const speedSpeech = Number.isFinite(speed) ? ` ${r1(speed)}メートル` : ' 風速不明';
+    const gustSpeech = isGust ? `、瞬間風速 ${r0(gust)}メートル` : '';
+    const dayStart = t.hh === 0 && i > page.start;
+    const dateBadge = t.hh === 0 ? `<small class="hdate">${t.d}日</small>` : '';
+    rows += `<div class="hrow${prob >= 50 || mm >= 0.5 ? ' rainy' : ''}${dayStart ? ' day-start' : ''}" data-hour="${esc(h.time[i].slice(0, 13))}">
+      <span class="t">${dateBadge}${t.hh}時<span class="hnow"> 現在</span></span>
+      <span class="weather"><span class="i" aria-hidden="true">${ww.icon}</span><span class="visually-hidden">${ww.label}</span></span>
+      <span class="tp">${r0(h.temperature_2m[i])}°</span>
+      <span class="p${prob >= 50 ? ' high' : ''}">${percent(prob)}</span>
+      <span class="mm ${precip.kind}">${precip.text}</span>
+      <span class="wd"><span class="visually-hidden">${windText}${speedSpeech}${gustSpeech}</span>${arrow}<span class="ws${isGust ? ' gust' : ''}" aria-hidden="true">${Number.isFinite(speed) ? `${r1(speed)}` : '—'}</span>${isGust ? `<small class="gust-tag" aria-hidden="true">瞬間${r0(gust)}</small>` : ''}</span></div>`;
   }
-  $('hourlyList').innerHTML = html + (lastDay ? '</div>' : '');
+  $('hourlyList').innerHTML = `<div class="hourly-table"><div class="hhead"><span>時刻</span><span>天気</span><span>気温</span><span><span class="visually-hidden">降水</span>確率</span><span>降水量</span><span>風 m/s</span></div><div class="hrows">${rows}</div></div>`;
   markCurrentHour(state.forecast);
+  syncListHeight();
 }
 
 function markCurrentHour(f) {
@@ -1221,47 +1366,58 @@ function renderWeek(d, h, today) {
   const tmin = Math.min(...d.temperature_2m_min.slice(today, end).filter(Number.isFinite));
   const tmax = Math.max(...d.temperature_2m_max.slice(today, end).filter(Number.isFinite));
   const span = Math.max(1, tmax - tmin);
-  let wk = '', hasReliability = false;
+  const entries = [];
+  let hasReliability = false;
   for (let i = today; i >= 0 && i < end; i++) {
-    const t = parseLocal(d.time[i]);
-    const ww = wx(d.weather_code[i], false);
+    const date = d.time[i];
+    const grade = state.jmaForecast?.reliabilities?.[date];
+    const validGrade = ['A', 'B', 'C'].includes(grade) ? grade : null;
+    hasReliability ||= Boolean(validGrade);
+    entries.push({ i, date, grade: validGrade });
+  }
+  let wk = '';
+  for (const { i, date, grade } of entries) {
+    const t = parseLocal(date);
+    const weather = dayWeatherSummary(d, h, i);
     const cls = t.dow === 0 ? 'sun' : t.dow === 6 ? 'sat' : '';
     const label = i === today ? '今日' : i === today + 1 ? '明日' : `${DOW[t.dow]}曜`;
     const left = ((d.temperature_2m_min[i] - tmin) / span) * 100;
     const width = ((d.temperature_2m_max[i] - d.temperature_2m_min[i]) / span) * 100;
     const mm = d.precipitation_sum[i];
-    const date = d.time[i], id = 'week-' + date, open = expanded.has(date);
-    const grade = state.jmaForecast?.reliabilities?.[date];
-    hasReliability ||= ['A', 'B', 'C'].includes(grade);
+    const snow = d.snowfall_sum?.[i];
+    const isSnow = Number.isFinite(snow) && snow >= 0.1;
+    const isRain = !isSnow && Number.isFinite(mm) && mm >= 0.1;
+    const id = 'week-' + date, open = expanded.has(date);
     const start = Date.parse(date + 'T00:00:00Z');
     const probability = dayPrecipitationMaximum(hourlyPeriods(h, start, start + 24 * HOUR_MS), start, d.precipitation_probability_max[i]);
-    const summary = `${label} ${t.m}月${t.d}日、${ww.label}、最高${r0(d.temperature_2m_max[i])}度、最低${r0(d.temperature_2m_min[i])}度、1日の最大降水確率 ${percent(probability)}`;
-    const mmText = !Number.isFinite(mm) ? '・<span class="nowrap">降水量 —</span>'
-      : mm >= 0.1 ? `・<span class="nowrap">${r1(mm)}mm</span>` : '';
-    const snow = d.snowfall_sum?.[i];
-    const snowText = snow >= 1 ? `・<span class="nowrap">雪 ${r0(snow)}cm</span>` : '';
-    const reliabilityBadge = ['A', 'B', 'C'].includes(grade)
-      ? ` <span class="reliability" aria-label="気象庁の信頼度 ${grade}">${grade}</span>` : '';
-    const bounds = i === today && Number.isFinite(tmin) && Number.isFinite(tmax)
-      ? `<span class="bar-bounds" aria-hidden="true"><span>${r0(tmin)}°</span><span>${r0(tmax)}°</span></span>` : '';
+    const precipSpeech = isSnow ? `、雪 ${formatSnowCm(snow)}` : isRain ? `、降水量 ${r1(mm)}ミリ` : '';
+    const relSpeech = grade ? `、信頼度 ${grade}` : '';
+    const summary = `${label} ${t.m}月${t.d}日、${weather.speechLabel}、最高${r0(d.temperature_2m_max[i])}度、最低${r0(d.temperature_2m_min[i])}度、1日の最大降水確率 ${percent(probability)}${precipSpeech}${relSpeech}`;
+    const precipHtml = isSnow ? `<small class="w-mm snow">雪 ${formatSnowCm(snow)}</small>`
+      : isRain ? `<small class="w-mm rain">${r1(mm)}mm</small>` : '';
+    const relCell = hasReliability ? `<span class="w-rel" aria-hidden="true">${grade ? `<span class="reliability">${grade}</span>` : ''}</span>` : '';
+    const barInner = Number.isFinite(left) && Number.isFinite(width)
+      ? `<i style="left:${left.toFixed(1)}%;width:${Math.min(100 - left, Math.max(2, width)).toFixed(1)}%"></i>` : '';
     wk += `<article class="week-card">
       <button type="button" class="wrow" data-date="${date}" aria-label="${esc(summary)}" aria-expanded="${open}" aria-controls="${id}">
         <span class="d ${cls}">${label}<small>${t.m}/${t.d}</small></span>
-        <span class="i" aria-hidden="true">${ww.icon}</span>
-        <span class="w">${ww.label}<small><span class="nowrap">降水確率 ${percent(probability)}</span>${mmText}${snowText}${reliabilityBadge}</small></span>
-        <span class="tmp"><span class="tmp-col"><small class="tmp-label" aria-hidden="true">最高</small><span class="hi">${r0(d.temperature_2m_max[i])}°</span></span><span class="tmp-col"><small class="tmp-label" aria-hidden="true">最低</small><span class="lo">${r0(d.temperature_2m_min[i])}°</span></span></span>
+        <span class="w-wx"><span class="w-icons" aria-hidden="true">${dayWeatherIconsHtml(weather)}</span><span class="w-label">${weather.label}</span></span>
+        <span class="w-rain"><span class="w-pop${isSnow ? ' snow' : ''}">${percent(probability)}</span>${precipHtml}</span>
+        <span class="w-temp"><span class="lo">${r0(d.temperature_2m_min[i])}°</span><span class="bar" aria-hidden="true">${barInner}</span><span class="hi">${r0(d.temperature_2m_max[i])}°</span></span>
+        ${relCell}
         <span class="week-chevron" aria-hidden="true"></span>
-        <span class="bar" aria-hidden="true">${Number.isFinite(left) && Number.isFinite(width) ? `<i style="left:${left.toFixed(1)}%;width:${Math.min(100 - left, Math.max(2, width)).toFixed(1)}%"></i>` : ''}</span>${bounds}
       </button>
       <div id="${id}" class="week-detail"${open ? '' : ' hidden'}>${weekDetail(d, h, i)}</div>
     </article>`;
   }
+  list.classList?.toggle?.('has-reliability', hasReliability);
   list.innerHTML = wk;
   const guide = $('weekGuide');
   const hasRange = Boolean(wk) && Number.isFinite(tmin) && Number.isFinite(tmax);
-  guide.textContent = hasRange ? `バー：7日間の気温の幅（${r0(tmin)}°〜${r0(tmax)}°）のなかで、その日の最低〜最高の位置（左ほど寒い）` : '';
+  guide.textContent = hasRange ? `バーは7日間の最低${r0(tmin)}°〜最高${r0(tmax)}°の中での位置` : '';
   guide.hidden = !hasRange;
   $('weekReliability').hidden = !hasReliability;
+  syncListHeight();
 }
 
 function weekDetail(d, h, day) {
@@ -1376,12 +1532,13 @@ function renderWarnings() {
   const headlines = w.headlines?.length ? `<details class="jma-card warning-headlines" id="warningHeadlines"${open ? ' open' : ''}>
     <summary>${esc(w.area.officeName ? w.area.officeName + 'の発表' : '府県予報区全体の発表')}（${w.headlines.length}件）</summary>
     <ul>${w.headlines.map(({ text, at }) => `<li><time datetime="${esc(at)}">${jmaTime(at)}</time>${esc(text)}</li>`).join('')}</ul></details>` : '';
-  if (today && quiet) {
+  const compactView = today || state.view === 'hourly' || state.view === 'week';
+  if (compactView && quiet) {
     details.innerHTML = empty + rows + headlines;
     details.hidden = false;
     box.innerHTML = retry;
     box.hidden = !retry;
-  } else if (today) {
+  } else if (compactView) {
     const highest = Math.max(...active.map((k) => k.level));
     const names = [...new Set(active.slice().sort((a, b) => b.level - a.level).map((k) => k.name))];
     box.innerHTML = `<details id="activeWarningDetails" class="warning-summary lv${highest / 10}"${warningOpen ? ' open' : ''}>
@@ -1390,6 +1547,7 @@ function renderWarnings() {
   } else {
     box.innerHTML = (quiet ? '' : notice) + empty + rows + headlines + retry;
   }
+  syncListHeight();
 }
 
 function jmaTime(value) {
@@ -1491,6 +1649,7 @@ function renderHeader() {
   $('registerGeo').hidden = !p?.geo || !validCoordinates(p);
   $('registerGeoPanel').hidden = $('registerGeo').hidden;
   renderPlaceChips(p);
+  syncListHeight();
 }
 
 function renderPlaceChips(place) {
@@ -1519,8 +1678,9 @@ function renderPlaceChips(place) {
 
 function showMessage(html) {
   const m = $('message');
-  if (!html) { m.hidden = true; m.innerHTML = ''; return; }
+  if (!html) { m.hidden = true; m.innerHTML = ''; syncListHeight(); return; }
   m.hidden = false; m.innerHTML = html;
+  syncListHeight();
 }
 
 let toastTimer;
@@ -1784,6 +1944,7 @@ function applyTheme() {
   if (store.get('textSize', 'normal') === 'large') root.dataset.text = 'large'; else delete root.dataset.text;
   const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? THEME_COLORS.dark : THEME_COLORS[t] || THEME_COLORS.light);
+  syncListHeight();
 }
 // iPhone は Web アプリが位置情報を求めるたびに確認を出しやすいので、既定は「更新ボタンを押したときだけ」。
 function geoMode() {
@@ -1901,6 +2062,7 @@ function selectPlace(id, locate = true) {
   const changed = state.currentId !== id;
   state.currentId = id; savePlaces();
   if (changed || !locate) {
+    if (changed) state.hourlyPage = 0;
     activeRefresh = null;
     $('refreshBtn').classList.remove('spin');
     $('weekList').replaceChildren();
@@ -2234,7 +2396,7 @@ async function shareTodayWeather() {
   const precipitation = todayPrecipitation(f, today);
   const temperature = `最高 ${r0(f.daily.temperature_2m_max[today])}℃ ／ 最低 ${r0(f.daily.temperature_2m_min[today])}℃`;
   const date = parseLocal(f.daily.time[today]);
-  const weather = wx(f.daily.weather_code[today]).label;
+  const weather = dayWeatherSummary(f.daily, f.hourly, today).label;
   const nowTemp = renderCurrentTemperature();
   const text = `${displayPlace(p)}　${date.m}月${date.d}日の天気\n${weather}　${temperature}\n今の気温 ${nowTemp}℃\n${todayPopText(precipitation)}\n${appUrl()}`;
   const result = await shareOrCopy({ title: 'そらよみの天気', text }, text);
@@ -2759,6 +2921,31 @@ async function openRadar() {
   radar.activate();
 }
 
+function syncListHeight() {
+  if (typeof window === 'undefined' || typeof window.innerHeight !== 'number') return;
+  if (state.view === 'hourly') {
+    const view = $('view-hourly');
+    const rowsEl = view?.querySelector?.('.hrows');
+    if (!view?.style?.setProperty || typeof rowsEl?.getBoundingClientRect !== 'function') return;
+    const top = Math.ceil(rowsEl.getBoundingClientRect().top + (window.scrollY || 0));
+    const note = $('hourlyAccumulation');
+    const foot = note && !note.hidden && typeof note.getBoundingClientRect === 'function'
+      ? Math.ceil(note.getBoundingClientRect().height) + 4 : 0;
+    view.style.setProperty('--rows-top', `${top}px`);
+    view.style.setProperty('--rows-foot', `${foot}px`);
+  } else if (state.view === 'week') {
+    const view = $('view-week');
+    const weekEl = $('weekList');
+    if (!view?.style?.setProperty || typeof weekEl?.getBoundingClientRect !== 'function') return;
+    const top = Math.ceil(weekEl.getBoundingClientRect().top + (window.scrollY || 0));
+    const notesEl = $('weekNotes');
+    const foot = notesEl && typeof notesEl.getBoundingClientRect === 'function'
+      ? Math.ceil(notesEl.getBoundingClientRect().height) : 0;
+    view.style.setProperty('--rows-top', `${top}px`);
+    view.style.setProperty('--rows-foot', `${foot}px`);
+  }
+}
+
 function setView(v) {
   $('main').dataset.view = v;
   state.view = v;
@@ -2778,6 +2965,7 @@ function setView(v) {
   else { radar.deactivate(); renderWarnings(); }
   $('radarOptions').open = false;
   window.scrollTo(0, 0);
+  syncListHeight();
 }
 
 /* ---------- 起動 ---------- */
@@ -3002,6 +3190,15 @@ function boot() {
     if (chip) selectPlace(chip.dataset.id);
   });
   bindPlaceSwipe();
+  $('hourlyPages').addEventListener('click', (e) => {
+    const btn = e.target.closest('.hourly-page-btn');
+    if (!btn || !state.forecast) return;
+    state.hourlyPage = Number(btn.dataset.page);
+    renderHourly(state.forecast.hourly, hourIndexNow(state.forecast, drawnForecastTime || forecastLocalTime(state.forecast)));
+  });
+  window.addEventListener('resize', syncListHeight);
+  window.addEventListener('orientationchange', syncListHeight);
+  $('warnings').addEventListener('toggle', syncListHeight, true);
   $('weekList').addEventListener('click', (e) => {
     const row = e.target.closest('.wrow');
     if (!row) return;
