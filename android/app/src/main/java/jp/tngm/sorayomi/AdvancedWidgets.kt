@@ -224,10 +224,22 @@ internal object AdvancedWidgets {
         val refreshIntent = PendingIntent.getBroadcast(context, id, refresh, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val text = themed.getColor(R.color.widget_text)
         val muted = themed.getColor(R.color.widget_muted)
+        // 雨雲ウィジェットは clipToOutline と stroke の組み合わせで背景が枠線色になるため枠線なしを使う
+        val rain = kind == WidgetKind.RAIN
         val background = when (appearance.opacity) {
             WidgetOpacity.CLEAR -> R.drawable.widget_background_clear
-            WidgetOpacity.HALF -> if (night) R.drawable.widget_background_dark_half else R.drawable.widget_background_light_half
-            WidgetOpacity.SOLID -> if (night) R.drawable.widget_background_dark_solid else R.drawable.widget_background_light_solid
+            WidgetOpacity.HALF -> when {
+                rain && night -> R.drawable.widget_rain_background_dark_half
+                rain -> R.drawable.widget_rain_background_light_half
+                night -> R.drawable.widget_background_dark_half
+                else -> R.drawable.widget_background_light_half
+            }
+            WidgetOpacity.SOLID -> when {
+                rain && night -> R.drawable.widget_rain_background_dark_solid
+                rain -> R.drawable.widget_rain_background_light_solid
+                night -> R.drawable.widget_background_dark_solid
+                else -> R.drawable.widget_background_light_solid
+            }
         }
 
         val chartDefault = when (kind) {
