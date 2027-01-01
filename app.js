@@ -2,7 +2,7 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.15.0';
+const VERSION = '1.16.0';
 const STALE_MS = 10 * 60 * 1000;
 const FORECAST_AGE_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -2050,6 +2050,7 @@ function setGeoCoordinates(p, pos) {
     if (!p.customName) p.name = '現在地';
   }
   p.lat = pos.lat; p.lon = pos.lon;
+  geoFreshKey = locationKey(p);
   savePlaces();
   return moved;
 }
@@ -3015,7 +3016,7 @@ function setView(v) {
 }
 
 /* ---------- 起動 ---------- */
-let androidPlaceSent, androidPlacesSent, androidAreaLookup;
+let androidPlaceSent, androidPlacesSent, androidCurrentPlaceSent, androidAreaLookup, geoFreshKey = null;
 function androidDefaultPlace() {
   const fixed = state.places.filter((p) => !p.geo && validCoordinates(p));
   return fixed.find((p) => p.id === state.defaultId) ?? fixed[0];
@@ -3033,7 +3034,18 @@ function androidPlacePayload(p) {
   };
 }
 
+function syncAndroidCurrentPlace() {
+  if (typeof ANDROID?.setCurrentPlace !== 'function') return;
+  const geo = state.places.find((p) => p.geo && validCoordinates(p));
+  if (!geo || !geoFreshKey || locationKey(geo) !== geoFreshKey) return;
+  const payloadObj = androidPlacePayload(geo);
+  if (!payloadObj) return;
+  const payload = JSON.stringify(payloadObj);
+  if (payload !== androidCurrentPlaceSent && ANDROID.setCurrentPlace(payload)) androidCurrentPlaceSent = payload;
+}
+
 function syncAndroidPlace() {
+  syncAndroidCurrentPlace();
   if (!ANDROID?.setDefaultPlace) return;
   const p = androidDefaultPlace();
   const key = validCoordinates(p) ? locationKey(p) : null;
@@ -3052,6 +3064,44 @@ function syncAndroidPlace() {
     resolveJma(p).catch(() => {}).finally(() => {
       if (androidAreaLookup === lookup) androidAreaLookup = null;
     });
+  }
+}
+
+function renderWidgetLocationSettings() {
+  const section = $('widgetLocationSection');
+  const supported = typeof ANDROID?.getWidgetLocation === 'function' && typeof ANDROID?.setWidgetLocation === 'function';
+  section.hidden = !supported;
+  if (!supported) return;
+  let info;
+  try { info = JSON.parse(ANDROID.getWidgetLocation()); }
+  catch { section.hidden = true; return; }
+  const mode = info?.mode === 'default' ? 'default' : 'current';
+  $('widgetLocationMode').value = mode;
+  const status = $('widgetLocationStatus');
+  const actionWrap = $('widgetLocationActionWrap');
+  const action = $('widgetLocationAction');
+  if (mode !== 'current') {
+    status.hidden = true;
+    actionWrap.hidden = true;
+    return;
+  }
+  const permission = info?.permission;
+  if (permission === 'always') {
+    status.textContent = '閉じている間も約30分ごとに現在地へ切り替えます。';
+    status.hidden = false;
+    actionWrap.hidden = true;
+  } else if (permission === 'foreground') {
+    status.textContent = 'アプリを開いたときの現在地を使います。閉じている間も追いかけるには『常に許可』にしてください。';
+    status.hidden = false;
+    action.textContent = '常に許可の設定を開く';
+    action.dataset.action = 'settings';
+    actionWrap.hidden = false;
+  } else {
+    status.textContent = '位置情報が許可されていません。今は起動時の地点を表示しています。';
+    status.hidden = false;
+    action.textContent = '位置情報を許可';
+    action.dataset.action = 'request';
+    actionWrap.hidden = false;
   }
 }
 
@@ -3081,6 +3131,7 @@ function renderAndroidSettings() {
       ? '電池の最適化：制限なし（更新が安定します）'
       : '電池の最適化を外すと更新が安定します。';
   }
+  renderWidgetLocationSettings();
 }
 
 function isNewerVersion(tag, installed) {
@@ -3153,6 +3204,16 @@ function bootAndroid() {
     $('batteryOptimizationSection').hidden = false;
     $('batteryOptimizationSettings').addEventListener('click', () => ANDROID.openBatteryOptimizationSettings());
   }
+  if (typeof ANDROID.getWidgetLocation === 'function' && typeof ANDROID.setWidgetLocation === 'function') {
+    $('widgetLocationMode').addEventListener('change', () => {
+      ANDROID.setWidgetLocation($('widgetLocationMode').value);
+      renderWidgetLocationSettings();
+    });
+    $('widgetLocationAction').addEventListener('click', () => {
+      if ($('widgetLocationAction').dataset.action === 'request') ANDROID.requestWidgetLocationPermission?.();
+      else ANDROID.openLocationPermissionSettings?.();
+    });
+  }
   $('widgetUpdate').addEventListener('click', () => {
     $('widgetUpdateStatus').textContent = {
       queued: 'ウィジェットの更新を依頼しました。',
@@ -3188,7 +3249,9 @@ window.sorayomiBack = () => {
 window.sorayomiOpenWidget = (tab, placeId) => {
   if (!['now', 'week', 'radar'].includes(tab)) return;
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
-  const place = state.places.find((entry) => entry.id === placeId && !entry.geo);
+  const place = placeId === '@current'
+    ? state.places.find((entry) => entry.geo)
+    : state.places.find((entry) => entry.id === placeId && !entry.geo);
   const id = place?.id ?? startupPlaceId();
   if (id && id !== state.currentId) selectPlace(id);
   setView(tab);

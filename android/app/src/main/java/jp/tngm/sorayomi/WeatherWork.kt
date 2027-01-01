@@ -38,7 +38,8 @@ internal object WeatherWork {
         val manager = WorkManager.getInstance(context)
         val settings = state.settings
         val hasPlace = state.place != null
-        if ((hasPlace && settings.enabled) || AdvancedWidgets.targets(context).isNotEmpty()) {
+        val needsCurrent = AdvancedWidgets.hasCurrentLocationWidget(context) && LocationPermission.hasForeground(context)
+        if ((hasPlace && settings.enabled) || AdvancedWidgets.targets(context).isNotEmpty() || needsCurrent) {
             // 周期設定変更時の初回移行のみ UPDATE で作り直し、以降は KEEP で次回予定の先送りを防ぐ。
             val policy = if (state.prefs.getInt("periodicVersion", 0) < 2) {
                 state.prefs.edit().putInt("periodicVersion", 2).apply()
@@ -168,6 +169,14 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         val morningOnly = inputData.getBoolean(WeatherWork.MORNING_ONLY, false)
         val widgetId = inputData.getInt(WeatherWork.WIDGET_ID, -1)
         val forceRadar = inputData.getBoolean(WeatherWork.MANUAL, false) && runAttemptCount == 0
+        if (!morningOnly) {
+            val shouldFetchCurrent = if (widgetId != -1) {
+                WidgetPlaces(context).wantsCurrentLocation(widgetId)
+            } else {
+                AdvancedWidgets.hasCurrentLocationWidget(context)
+            }
+            if (shouldFetchCurrent) refreshCurrentLocation(context)
+        }
         val targets = if (morningOnly) emptyList() else AdvancedWidgets.targets(context)
         if (widgetId != -1) {
             val target = targets.firstOrNull { it.id == widgetId } ?: return Result.success()
@@ -223,6 +232,64 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
 
     private fun downloadNowcast(place: WeatherPlace): NowcastCache? =
         if (online) runCatching { NowcastClient.fetch(place) }.getOrNull() else null
+
+    private fun refreshCurrentLocation(context: Context) {
+        if (isStopped || !LocationPermission.hasForeground(context)) return
+        val acquired = NativeLocationFetcher.fetch(context)
+        if (isStopped) return
+        val (prev, prevResolved) = synchronized(WeatherState.lock) {
+            state.currentPlace to state.currentPlaceAreaResolved
+        }
+        if (acquired == null) {
+            if (prev != null && !prevResolved && online) {
+                val resolution = NativeAreaResolver.resolve(context, state, prev.lat, prev.lon, online)
+                if (resolution is AreaResolutionResult.Resolved && !isStopped) {
+                    synchronized(WeatherState.lock) {
+                        if (state.currentPlace?.key == prev.key) {
+                            state.saveCurrentPlace(context, resolution.place, state.currentPlaceAt, areaResolved = true)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        val moved = shouldUpdateCurrentCoordinates(prev, acquired.lat, acquired.lon)
+        if (!moved && prev != null && prevResolved) {
+            synchronized(WeatherState.lock) {
+                if (state.currentPlace?.key == prev.key) {
+                    state.touchCurrentPlaceAt(acquired.timeMs)
+                }
+            }
+            return
+        }
+        val targetLat = if (moved) acquired.lat else prev!!.lat
+        val targetLon = if (moved) acquired.lon else prev!!.lon
+        val resolution = NativeAreaResolver.resolve(context, state, targetLat, targetLon, online)
+        if (isStopped) return
+        synchronized(WeatherState.lock) {
+            if (state.currentPlace != null && state.currentPlaceAt > acquired.timeMs) return
+            if (moved) {
+                when (resolution) {
+                    is AreaResolutionResult.Resolved ->
+                        state.saveCurrentPlace(context, resolution.place, acquired.timeMs, areaResolved = true)
+                    AreaResolutionResult.Failed ->
+                        state.saveCurrentPlace(
+                            context,
+                            WeatherPlace("現在地", targetLat, targetLon, null, null, null),
+                            acquired.timeMs,
+                            areaResolved = false,
+                        )
+                }
+            } else if (prev != null && state.currentPlace?.key == prev.key) {
+                when (resolution) {
+                    is AreaResolutionResult.Resolved ->
+                        state.saveCurrentPlace(context, resolution.place, maxOf(acquired.timeMs, state.currentPlaceAt), areaResolved = true)
+                    AreaResolutionResult.Failed ->
+                        state.touchCurrentPlaceAt(acquired.timeMs)
+                }
+            }
+        }
+    }
 
     private fun refreshWidgets(
         targets: List<WidgetTarget>,

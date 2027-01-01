@@ -38,7 +38,10 @@ abstract class ForecastWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == AdvancedWidgets.REFRESH) {
             val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-            if (AdvancedWidgets.kindOf(context, id)?.receiver == javaClass && WidgetPlaces(context).place(id) != null) {
+            val places = WidgetPlaces(context)
+            if (AdvancedWidgets.kindOf(context, id)?.receiver == javaClass &&
+                (places.place(id) != null || (places.wantsCurrentLocation(id) && LocationPermission.hasForeground(context)))
+            ) {
                 WeatherWork.enqueueRefresh(context, id, manual = true)
             }
             return
@@ -95,7 +98,12 @@ internal enum class WidgetKind(val receiver: Class<out ForecastWidget>, val layo
     val isSmall get() = this == SMALL || this == WIDE
 }
 
-internal data class WidgetTarget(val id: Int, val kind: WidgetKind, val place: WeatherPlace)
+internal data class WidgetTarget(
+    val id: Int,
+    val kind: WidgetKind,
+    val place: WeatherPlace,
+    val isCurrentLocation: Boolean = false,
+)
 
 internal object AdvancedWidgets {
     const val REFRESH = "jp.tngm.sorayomi.WIDGET_REFRESH"
@@ -114,11 +122,18 @@ internal object AdvancedWidgets {
 
     fun hasWidgets(context: Context): Boolean = WidgetKind.entries.any { ids(context, it).isNotEmpty() }
 
+    fun hasCurrentLocationWidget(context: Context): Boolean {
+        val places = WidgetPlaces(context)
+        return WidgetKind.entries.any { kind ->
+            ids(context, kind).any { id -> places.wantsCurrentLocation(id) }
+        }
+    }
+
     fun targets(context: Context): List<WidgetTarget> {
         val places = WidgetPlaces(context)
         return WidgetKind.entries.flatMap { kind ->
             ids(context, kind).asIterable().mapNotNull { id ->
-                places.place(id)?.let { WidgetTarget(id, kind, it) }
+                places.resolve(id)?.let { WidgetTarget(id, kind, it.place, it.isCurrentLocation) }
             }
         }
     }
@@ -172,7 +187,9 @@ internal object AdvancedWidgets {
     fun render(context: Context, id: Int, resizedOptions: Bundle? = null) {
         val kind = kindOf(context, id) ?: return
         val places = WidgetPlaces(context)
-        val place = places.place(id)
+        val resolved = places.resolve(id)
+        val place = resolved?.place
+        val isCurrentLocation = resolved?.isCurrentLocation == true
         val state = WeatherState(context)
         val weatherKey = place?.let { "advancedForecast:${it.key}" }
         val canReadOldForecast = kind == WidgetKind.BASIC && place != null && place.key == state.place?.key
@@ -208,6 +225,7 @@ internal object AdvancedWidgets {
             time.format(if (showDate) datedFormat else updatedFormat)
         } else ""
         val status = when {
+            place == null && places.wantsCurrentLocation(id) && LocationPermission.hasForeground(context) -> "現在地の取得を待っています"
             place == null -> "アプリで地点を登録してください"
             failed && forecast == null -> "天気を取得できませんでした"
             forecast == null -> "天気の更新を待っています"
@@ -216,8 +234,17 @@ internal object AdvancedWidgets {
         val manager = AppWidgetManager.getInstance(context)
         val options = resizedOptions ?: manager.getAppWidgetOptions(id)
         val radar = place?.takeIf { kind == WidgetKind.RAIN }?.let { WidgetRadar.cached(context, it) }
-        val placeId = places.selection(id).orEmpty()
-        val open = widgetAppIntent(context, id, kind.tab, placeId)
+        val rawSelection = places.selection(id).orEmpty()
+        val openPlaceId = if (isCurrentLocation) {
+            WIDGET_PLACE_CURRENT
+        } else if (rawSelection == WIDGET_PLACE_CURRENT || rawSelection == WIDGET_PLACE_DEFAULT) {
+            ""
+        } else {
+            rawSelection
+        }
+        val placeLabel = place?.let { formatWidgetPlaceName(it.name, isCurrentLocation, compact = kind.isSmall) }
+        val placeSpeechName = place?.let { formatWidgetPlaceName(it.name, isCurrentLocation, compact = false) }
+        val open = widgetAppIntent(context, id, kind.tab, openPlaceId)
         val config = Intent(context, WidgetPlaceActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
         val configure = PendingIntent.getActivity(context, id, config, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val refresh = Intent(context, kind.receiver).setAction(REFRESH).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
@@ -297,7 +324,8 @@ internal object AdvancedWidgets {
                 views.setContentDescription(R.id.advanced_updated, updateDescription)
                 views.setOnClickPendingIntent(R.id.advanced_updated, configure)
                 if (!kind.isSmall || expanded) {
-                    views.setTextViewText(R.id.advanced_place, place?.name ?: context.getString(R.string.widget_choose_place))
+                    views.setTextViewText(R.id.advanced_place, placeLabel ?: context.getString(R.string.widget_choose_place))
+                    views.setContentDescription(R.id.advanced_place, placeSpeechName ?: context.getString(R.string.widget_choose_place))
                     views.setTextColor(R.id.advanced_place, text)
                 }
                 views.setViewVisibility(R.id.advanced_refresh, if (place == null) View.GONE else View.VISIBLE)
@@ -326,10 +354,10 @@ internal object AdvancedWidgets {
                             state.showCat, radarStatus ?: status, open, now, quality, maxPixels, bitmapCache)
                     }
                     WidgetKind.SMALL, WidgetKind.WIDE -> renderSmall(views, forecast, mood.takeIf { appearance.cat },
-                        now, place, status, expanded, text, muted)
+                        now, placeSpeechName, status, expanded, text, muted)
                     WidgetKind.RAIN_TIMELINE -> {
                         views.setTextColor(R.id.advanced_status, text)
-                        renderRainTimeline(themed, checkNotNull(chartSize), views, place?.name,
+                        renderRainTimeline(themed, checkNotNull(chartSize), views, placeLabel,
                             forecast?.rainTimeline(now), status, quality, maxPixels, bitmapCache)
                     }
                 }
@@ -446,7 +474,7 @@ internal object AdvancedWidgets {
         forecast: NativeForecast?,
         cat: WeatherCat?,
         now: Instant,
-        place: WeatherPlace?,
+        placeName: String?,
         status: String?,
         expanded: Boolean,
         text: Int,
@@ -458,7 +486,7 @@ internal object AdvancedWidgets {
         views.setImageViewResource(R.id.widget_small_icon, widgetIcon(current?.code ?: -1, current?.daylight ?: true).image)
         views.setContentDescription(R.id.widget_small_icon, status ?: weatherName(current?.code ?: -1, current?.daylight == false))
         views.setTextViewText(R.id.widget_small_temp, temperature)
-        views.setContentDescription(R.id.widget_small_temp, listOfNotNull(place?.name, "気温 $temperature").joinToString("、"))
+        views.setContentDescription(R.id.widget_small_temp, listOfNotNull(placeName, "気温 $temperature").joinToString("、"))
         views.setTextViewText(R.id.widget_small_pop, if (expanded) "降水 $probability" else probability)
         views.setContentDescription(R.id.widget_small_pop, "今日これからの降水確率 $probability")
         views.setTextColor(R.id.widget_small_temp, text)

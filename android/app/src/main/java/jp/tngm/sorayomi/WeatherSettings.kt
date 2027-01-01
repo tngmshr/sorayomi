@@ -28,7 +28,7 @@ internal data class WeatherPlace(
             fun code(key: String, length: Int) = json.optString(key).takeIf {
                 it.length == length && it.all { digit -> digit in '0'..'9' }
             }
-            return WeatherPlace(name, lat, lon, code("office", 6), code("class10", 6), code("code", 7))
+            return WeatherPlace(name, roundCoord4(lat), roundCoord4(lon), code("office", 6), code("class10", 6), code("code", 7))
         }
     }
 }
@@ -61,6 +61,15 @@ internal class WeatherState(context: Context) {
             ?: WeatherSettings(false, false, false, LocalTime.of(7, 0))
     val place: WeatherPlace?
         get() = prefs.getString("place", null)?.let { WeatherPlace.fromJson(JSONObject(it)) }
+    var widgetLocationMode: WidgetLocationMode
+        get() = WidgetLocationMode.fromWire(prefs.getString("widgetLocationMode", null))
+        set(value) { prefs.edit().putString("widgetLocationMode", value.wire).apply() }
+    val currentPlace: WeatherPlace?
+        get() = prefs.getString("currentPlace", null)?.let { runCatching { WeatherPlace.fromJson(JSONObject(it)) }.getOrNull() }
+    val currentPlaceAt: Long
+        get() = prefs.getLong("currentPlaceAt", 0L)
+    val currentPlaceAreaResolved: Boolean
+        get() = prefs.getBoolean("currentPlaceAreaResolved", false)
     var showCat: Boolean
         get() = prefs.getBoolean("showCat", true)
         set(value) { prefs.edit().putBoolean("showCat", value).apply() }
@@ -95,6 +104,32 @@ internal class WeatherState(context: Context) {
         val edit = prefs.edit().putString("place", place?.toJson()?.toString())
         if (place?.key != this.place?.key) edit.remove("widgetForecast").remove("widgetAt")
         edit.apply()
+    }
+
+    fun saveCurrentPlace(context: Context, place: WeatherPlace?, acquiredAt: Long, areaResolved: Boolean) {
+        val old = currentPlace
+        val edit = prefs.edit()
+            .putString("currentPlace", place?.toJson()?.toString())
+            .putLong("currentPlaceAt", acquiredAt)
+            .putBoolean("currentPlaceAreaResolved", areaResolved)
+        if (old != null && old.key != place?.key) {
+            val registered = runCatching { WidgetPlaces(context).registered.values }.getOrDefault(emptyList())
+            if (!isPlaceKeyReferenced(old.key, this.place, place, registered)) {
+                val cacheKey = "advancedForecast:${old.key}"
+                edit.remove(cacheKey)
+                    .remove("$cacheKey:at")
+                    .remove("$cacheKey:attemptAt")
+                    .remove("$cacheKey:fetchedAt")
+                    .remove("$cacheKey:failed")
+            }
+        }
+        edit.apply()
+    }
+
+    fun touchCurrentPlaceAt(acquiredAt: Long) {
+        if (acquiredAt > currentPlaceAt) {
+            prefs.edit().putLong("currentPlaceAt", acquiredAt).apply()
+        }
     }
 
     fun saveSettings(settings: WeatherSettings) {

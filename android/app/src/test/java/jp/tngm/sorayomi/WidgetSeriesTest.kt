@@ -37,7 +37,10 @@ object WidgetSeriesTest {
         computesNowcastTileAndPixelAtZoom10()
         evaluatesNowcastOutlookAndBoundaries()
         checksNowcastSupportAndReevaluatesCachedSnapshot()
-        println("Kotlin: 気温、雨・雪、猫の表情、積算区間、日付またぎ、キャッシュ、通知時間帯、dayWeather全見本、塗りつぶし、レーダー棒、値表示通知、0℃軸・鮮度判定、ナウキャスト全判定の全23項目に合格")
+        resolvesWidgetPlaceAndFormatsCurrentLabel()
+        checksOneKilometerMovementThresholdAndRounding()
+        resolvesJmaAreaFromSmallAreaJsonFragment()
+        println("Kotlin: 気温、雨・雪、猫の表情、積算区間、日付またぎ、キャッシュ、通知時間帯、dayWeather全見本、塗りつぶし、レーダー棒、値表示通知、0℃軸・鮮度判定、ナウキャスト全判定、現在地地点選択・1kmしきい値・area.json判定の全26項目に合格")
     }
 
     private fun temperaturesUseTheSameClockForBothDays() {
@@ -729,5 +732,158 @@ object WidgetSeriesTest {
         check(expired.kind == NowcastKind.UNKNOWN)
         check(formatNowcastWidgetSummary(expired, 30) == "3時間の降水確率 最大30%")
         check(formatNowcastWidgetSummary(NowcastOutlook(NowcastKind.OUTSIDE), null) == "降水データなし")
+    }
+
+    private fun resolvesWidgetPlaceAndFormatsCurrentLabel() {
+        val current = WeatherPlace("新宿区", 35.6938, 139.7034, "130000", "130010", "1310400")
+        val defaultPlace = WeatherPlace("東京駅", 35.6812, 139.7671, "130000", "130010", "1310100")
+        val work = WeatherPlace("職場", 35.6586, 139.7454, "130000", "130010", "1310300")
+        val registered = mapOf("default" to defaultPlace, "work" to work)
+
+        // "" はアプリ全体設定に従う
+        check(resolveWidgetPlace(WIDGET_PLACE_AUTO, WidgetLocationMode.CURRENT, true, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(current, isCurrentLocation = true))
+        check(resolveWidgetPlace(WIDGET_PLACE_AUTO, WidgetLocationMode.DEFAULT, true, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(defaultPlace, isCurrentLocation = false))
+        // 許可なし・取り消し後は古い currentPlace を出し続けない
+        check(resolveWidgetPlace(WIDGET_PLACE_AUTO, WidgetLocationMode.CURRENT, false, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(defaultPlace, isCurrentLocation = false))
+        // 現在地が未取得なら起動時の地点にフォールバック
+        check(resolveWidgetPlace(WIDGET_PLACE_AUTO, WidgetLocationMode.CURRENT, true, null, defaultPlace, registered) ==
+            ResolvedWidgetPlace(defaultPlace, isCurrentLocation = false))
+        check(resolveWidgetPlace(WIDGET_PLACE_AUTO, WidgetLocationMode.CURRENT, true, null, null, registered) == null)
+
+        // "@current" は全体設定が DEFAULT でも現在地を使う（許可なし・未取得なら起動時の地点）
+        check(resolveWidgetPlace(WIDGET_PLACE_CURRENT, WidgetLocationMode.DEFAULT, true, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(current, isCurrentLocation = true))
+        check(resolveWidgetPlace(WIDGET_PLACE_CURRENT, WidgetLocationMode.DEFAULT, false, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(defaultPlace, isCurrentLocation = false))
+        check(resolveWidgetPlace(WIDGET_PLACE_CURRENT, WidgetLocationMode.DEFAULT, true, null, defaultPlace, registered) ==
+            ResolvedWidgetPlace(defaultPlace, isCurrentLocation = false))
+
+        // "@default" は全体設定が CURRENT でも起動時の地点を使う
+        check(resolveWidgetPlace(WIDGET_PLACE_DEFAULT, WidgetLocationMode.CURRENT, true, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(defaultPlace, isCurrentLocation = false))
+
+        // 登録 id / 削除済み id
+        check(resolveWidgetPlace("work", WidgetLocationMode.CURRENT, true, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(work, isCurrentLocation = false))
+        check(resolveWidgetPlace("deleted-id", WidgetLocationMode.CURRENT, true, current, defaultPlace, registered) ==
+            ResolvedWidgetPlace(defaultPlace, isCurrentLocation = false))
+
+        check(widgetWantsCurrentLocation(WIDGET_PLACE_AUTO, WidgetLocationMode.CURRENT))
+        check(!widgetWantsCurrentLocation(WIDGET_PLACE_AUTO, WidgetLocationMode.DEFAULT))
+        check(widgetWantsCurrentLocation(WIDGET_PLACE_CURRENT, WidgetLocationMode.DEFAULT))
+        check(!widgetWantsCurrentLocation(WIDGET_PLACE_DEFAULT, WidgetLocationMode.CURRENT))
+        check(!widgetWantsCurrentLocation("work", WidgetLocationMode.CURRENT))
+
+        // 地点名の目印
+        check(formatWidgetPlaceName("新宿区", isCurrentLocation = false) == "新宿区")
+        check(formatWidgetPlaceName("新宿区", isCurrentLocation = true, compact = false) == "現在地 新宿区")
+        check(formatWidgetPlaceName("新宿区", isCurrentLocation = true, compact = true) == "📍新宿区")
+        check(formatWidgetPlaceName("現在地（新宿区）", isCurrentLocation = true, compact = false) == "現在地 新宿区")
+        check(formatWidgetPlaceName("現在地（新宿区）", isCurrentLocation = true, compact = true) == "📍新宿区")
+        check(formatWidgetPlaceName("現在地 新宿区", isCurrentLocation = true, compact = false) == "現在地 新宿区")
+        check(formatWidgetPlaceName("現在地", isCurrentLocation = true, compact = false) == "現在地")
+        check(formatWidgetPlaceName("現在地", isCurrentLocation = true, compact = true) == "現在地")
+
+        // キャッシュ参照判定
+        check(isPlaceKeyReferenced(defaultPlace.key, defaultPlace, current, listOf(work)))
+        check(isPlaceKeyReferenced(current.key, defaultPlace, current, listOf(work)))
+        check(isPlaceKeyReferenced(work.key, defaultPlace, current, listOf(work)))
+        check(!isPlaceKeyReferenced("35.0,139.0", defaultPlace, current, listOf(work)))
+    }
+
+    private fun checksOneKilometerMovementThresholdAndRounding() {
+        check(roundCoord4(35.681249) == 35.6812)
+        check(roundCoord4(139.767151) == 139.7672)
+        check(formatCoord4(35.68) == "35.6800")
+        check(formatCoord4(139.767151) == "139.7672")
+
+        val base = WeatherPlace("基準", 35.6812, 139.7671, null, null, null)
+        check(shouldUpdateCurrentCoordinates(null, 35.6812, 139.7671))
+        check(!shouldUpdateCurrentCoordinates(base, 35.6812, 139.7671))
+        // 緯度 0.0089° は約 990m (< 1km)
+        val under1km = distanceMeters(base.lat, base.lon, base.lat + 0.0089, base.lon)
+        check(under1km < CURRENT_LOCATION_MOVE_THRESHOLD_METERS)
+        check(!shouldUpdateCurrentCoordinates(base, base.lat + 0.0089, base.lon))
+        // 緯度 0.0091° は約 1012m (>= 1km)
+        val over1km = distanceMeters(base.lat, base.lon, base.lat + 0.0091, base.lon)
+        check(over1km >= CURRENT_LOCATION_MOVE_THRESHOLD_METERS)
+        check(shouldUpdateCurrentCoordinates(base, base.lat + 0.0091, base.lon))
+        check(shouldUpdateCurrentCoordinates(base, base.lat + 0.05, base.lon))
+
+        // 10分以内の最後の位置判定
+        val now = 2_000_000L
+        val tenMin = 10 * 60 * 1000L
+        check(isFreshLastKnownLocation(35.68, 139.76, now - tenMin, now))
+        check(!isFreshLastKnownLocation(35.68, 139.76, now - tenMin - 1, now))
+        check(!isFreshLastKnownLocation(35.68, 139.76, now + 1, now))
+        check(!isFreshLastKnownLocation(35.68, 139.76, 0L, now))
+        check(!isFreshLastKnownLocation(Double.NaN, 139.76, now, now))
+    }
+
+    private fun resolvesJmaAreaFromSmallAreaJsonFragment() {
+        val fragment = JSONObject("""
+            {
+              "offices": {
+                "130000": {"name": "東京都"},
+                "200000": {"name": "長野県"},
+                "040000": {"name": "宮城県"}
+              },
+              "class10s": {
+                "130010": {"parent": "130000"},
+                "200020": {"parent": "200000"},
+                "040010": {"parent": "040000"}
+              },
+              "class15s": {
+                "130011": {"parent": "130010"},
+                "200021": {"parent": "200020"}
+              },
+              "class20s": {
+                "1310400": {"name": "新宿区", "parent": "130011"},
+                "2020201": {"name": "松本市東部", "parent": "200021"},
+                "2020202": {"name": "松本市西部", "parent": "200021"},
+                "0410000": {"name": "仙台市", "parent": "040010"},
+                "9990001": {"name": "甲地区", "parent": "130011"},
+                "9990002": {"name": "乙地区", "parent": "130011"}
+              }
+            }
+        """.trimIndent())
+
+        // 単一候補
+        check(warningAreaCodes(fragment.getJSONObject("class20s"), "13104") == listOf("1310400"))
+        check(jmaForecastArea(fragment, "1310400") == JmaDistrict("130000", "130010"))
+        check(resolveJmaAreaFromJson(fragment, "13104") ==
+            ResolvedJmaArea("新宿区", "130000", "130010", "1310400", ambiguous = false))
+
+        // 政令市で区のコードが見つからないときは市コードへフォールバック
+        check(warningAreaCodes(fragment.getJSONObject("class20s"), "04101") == listOf("0410000"))
+        check(resolveJmaAreaFromJson(fragment, "04101") ==
+            ResolvedJmaArea("仙台市", "040000", "040010", "0410000", ambiguous = false))
+
+        // 複数候補（ambiguous）: office/class10/code を付けず、共通市区町村名を取る
+        check(warningAreaCodes(fragment.getJSONObject("class20s"), "20202") == listOf("2020201", "2020202"))
+        check(resolveJmaAreaFromJson(fragment, "20202") ==
+            ResolvedJmaArea("松本市", null, null, null, ambiguous = true))
+        // 共通市区町村名が得られない複数候補は「現在地」
+        check(resolveJmaAreaFromJson(fragment, "99900") ==
+            ResolvedJmaArea("現在地", null, null, null, ambiguous = true))
+
+        // 見つからない・国外（null / 空 / 未登録）
+        check(resolveJmaAreaFromJson(fragment, null) ==
+            ResolvedJmaArea("現在地", null, null, null, ambiguous = false))
+        check(resolveJmaAreaFromJson(fragment, "") ==
+            ResolvedJmaArea("現在地", null, null, null, ambiguous = false))
+        check(resolveJmaAreaFromJson(fragment, "88888") ==
+            ResolvedJmaArea("現在地", null, null, null, ambiguous = false))
+
+        // area.json の7日キャッシュ鮮度境界
+        val now = 10_000_000_000L
+        val sevenDays = 7L * 24 * 60 * 60 * 1000
+        check(isAreaCacheFresh(now, now - sevenDays))
+        check(!isAreaCacheFresh(now, now - sevenDays - 1))
+        check(!isAreaCacheFresh(now, now + 1))
+        check(!isAreaCacheFresh(now, 0L))
     }
 }

@@ -678,3 +678,5 @@ button:disabled { cursor: default; opacity: .45; }
 .settings-sub { font-size: .85rem; color: var(--sub); margin: 12px 0 2px; font-weight: 600; }
 .settings-sub:first-child { margin-top: 0; }
 .settings-form .note { margin: 2px 0 6px; }
+.widget-location-section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.widget-location-section .note { margin: 4px 0 6px; }

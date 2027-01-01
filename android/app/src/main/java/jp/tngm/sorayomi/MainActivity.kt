@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
     private var checkingBack = false
     private var askingNotifications = false
     private var notificationPermission: String? = null
+    private var widgetLocationPermission: String? = null
     private var widgetTab: Pair<String, String>? = null
     private var pageReady = false
     private val weatherState by lazy { WeatherState(applicationContext) }
@@ -166,24 +167,54 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == WIDGET_LOCATION_REQUEST) {
+            notifyWidgetLocationPermissionChanged()
+            return
+        }
         if (requestCode != LOCATION_REQUEST) return
         val callbacks = locationCallbacks.toList()
         locationCallbacks.clear()
         val granted = hasLocationPermission()
         callbacks.forEach { (origin, callback) -> callback.invoke(origin, granted, false) }
+        notifyWidgetLocationPermissionChanged()
     }
 
-    private fun hasLocationPermission(): Boolean =
-        checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    private fun hasLocationPermission(): Boolean = LocationPermission.hasForeground(this)
+
+    private fun notifyWidgetLocationPermissionChanged() {
+        val current = LocationPermission.state(this)
+        val changed = widgetLocationPermission != current
+        widgetLocationPermission = current
+        if (changed) {
+            synchronized(WeatherState.lock) {
+                AdvancedWidgets.renderAll(this)
+                WeatherWork.configure(this)
+                if (current != "none" && AdvancedWidgets.hasCurrentLocationWidget(this)) {
+                    WeatherWork.enqueueRefresh(this)
+                }
+            }
+        }
+        if (isAppDocument(webView.url?.let(Uri::parse))) {
+            webView.evaluateJavascript("window.sorayomiNotificationPermissionChanged?.()", null)
+        }
+    }
 
     override fun onResume() {
         super.onResume()
         updateNotificationPermission()
+        val currentLoc = LocationPermission.state(this)
+        val locChanged = widgetLocationPermission != null && widgetLocationPermission != currentLoc
+        widgetLocationPermission = currentLoc
         synchronized(WeatherState.lock) {
+            if (locChanged) AdvancedWidgets.renderAll(this)
             if (AdvancedWidgets.hasWidgets(this)) {
                 WeatherWork.configure(this)
-                if (AdvancedWidgets.hasStaleForecast(this, System.currentTimeMillis(), Duration.ofMinutes(15).toMillis())) {
+                val needsCurrentFetch = currentLoc != "none" &&
+                    AdvancedWidgets.hasCurrentLocationWidget(this) &&
+                    (locChanged || weatherState.currentPlace == null)
+                if (needsCurrentFetch ||
+                    AdvancedWidgets.hasStaleForecast(this, System.currentTimeMillis(), Duration.ofMinutes(15).toMillis())
+                ) {
                     WeatherWork.enqueueRefresh(this)
                 }
             }
@@ -416,12 +447,118 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
+        fun setCurrentPlace(payload: String): Boolean {
+            if (payload.length > 4096 || payload == "null") return false
+            val incoming = runCatching { WeatherPlace.fromJson(JSONObject(payload)) }.getOrNull() ?: return false
+            val context = this@MainActivity
+            return synchronized(WeatherState.lock) {
+                val now = System.currentTimeMillis()
+                val prev = weatherState.currentPlace
+                val moved = shouldUpdateCurrentCoordinates(prev, incoming.lat, incoming.lon)
+                val incomingResolved = incoming.office != null || incoming.code != null || incoming.name.trim() != "現在地"
+                val hasCurrentWidget = AdvancedWidgets.hasCurrentLocationWidget(context)
+                if (moved) {
+                    weatherState.saveCurrentPlace(context, incoming, now, areaResolved = incomingResolved)
+                    if (hasCurrentWidget) {
+                        AdvancedWidgets.renderAll(context)
+                        WeatherWork.configure(context, refresh = true)
+                    }
+                } else if (prev != null) {
+                    val merged = WeatherPlace(
+                        name = if (incoming.name.trim() != "現在地") incoming.name else prev.name,
+                        lat = prev.lat,
+                        lon = prev.lon,
+                        office = incoming.office ?: prev.office,
+                        class10 = incoming.class10 ?: prev.class10,
+                        code = incoming.code ?: prev.code,
+                    )
+                    val areaChanged = merged != prev
+                    if (areaChanged) {
+                        val resolved = weatherState.currentPlaceAreaResolved || incomingResolved
+                        weatherState.saveCurrentPlace(context, merged, maxOf(now, weatherState.currentPlaceAt), areaResolved = resolved)
+                        if (hasCurrentWidget) {
+                            AdvancedWidgets.renderAll(context)
+                            if (merged.warningArea != prev.warningArea) {
+                                WeatherWork.configure(context, refresh = true)
+                            }
+                        }
+                    } else {
+                        weatherState.touchCurrentPlaceAt(now)
+                    }
+                }
+                true
+            }
+        }
+
+        @JavascriptInterface
+        fun getWidgetLocation(): String = JSONObject()
+            .put("mode", weatherState.widgetLocationMode.wire)
+            .put("permission", LocationPermission.state(this@MainActivity))
+            .put("updatedAt", weatherState.currentPlaceAt)
+            .toString()
+
+        @JavascriptInterface
+        fun setWidgetLocation(mode: String): Boolean {
+            if (mode != WidgetLocationMode.CURRENT.wire && mode != WidgetLocationMode.DEFAULT.wire) return false
+            val context = this@MainActivity
+            synchronized(WeatherState.lock) {
+                val next = WidgetLocationMode.fromWire(mode)
+                weatherState.widgetLocationMode = next
+                AdvancedWidgets.renderAll(context)
+                WeatherWork.configure(context)
+                if (AdvancedWidgets.hasWidgets(context)) WeatherWork.enqueueRefresh(context)
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun requestWidgetLocationPermission() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (LocationPermission.hasForeground(this@MainActivity)) {
+                    notifyWidgetLocationPermissionChanged()
+                    return@runOnUiThread
+                }
+                val asked = weatherState.prefs.getBoolean("widgetLocationAsked", false)
+                val showRationale = shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) ||
+                    shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)
+                if (asked && !showRationale) {
+                    openAppDetailsSettings()
+                    return@runOnUiThread
+                }
+                weatherState.prefs.edit().putBoolean("widgetLocationAsked", true).apply()
+                requestPermissions(
+                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION),
+                    WIDGET_LOCATION_REQUEST,
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun openLocationPermissionSettings() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                openAppDetailsSettings()
+            }
+        }
+
+        @JavascriptInterface
         fun refreshWeatherWidget(): String = synchronized(WeatherState.lock) {
-            if (AdvancedWidgets.targets(this@MainActivity).isEmpty()) {
+            val needsCurrent = AdvancedWidgets.hasCurrentLocationWidget(this@MainActivity) &&
+                LocationPermission.hasForeground(this@MainActivity)
+            if (AdvancedWidgets.targets(this@MainActivity).isEmpty() && !needsCurrent) {
                 return@synchronized if (AdvancedWidgets.hasWidgets(this@MainActivity)) "noPlace" else "noWidget"
             }
             WeatherWork.enqueueRefresh(this@MainActivity, manual = true)
             "queued"
+        }
+    }
+
+    private fun openAppDetailsSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.browser_unavailable, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -439,6 +576,7 @@ class MainActivity : ComponentActivity() {
         const val APP_PATH = "/assets/www/index.html"
         const val APP_URL = "https://$APP_HOST$APP_PATH"
         const val LOCATION_REQUEST = 10
+        const val WIDGET_LOCATION_REQUEST = 11
         const val PAGE_POLICY = "base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; " +
             "script-src 'self'; " +
             "connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com " +

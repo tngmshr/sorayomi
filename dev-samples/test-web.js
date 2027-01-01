@@ -906,3 +906,209 @@ test('量が0でも降水確率50%以上の時間は、1日の天気で快晴に
   assert.deepEqual(JSON.parse(run("JSON.stringify(dayHourlyCodes(h, '2026-12-26'))")),
     Array.from({ length: 18 }, (_, i) => (i + 6 >= 15 && i + 6 <= 19 ? 3 : 1)));
 });
+
+test('古い APK やブラウザ版では新ブリッジなしでも壊れず、ウィジェット地点設定欄を非表示にする', () => {
+  const makeEnv = (win) => {
+    const env = loadApp(win);
+    const listeners = new Map();
+    const attach = (id) => {
+      const el = env.element(id);
+      el.dataset = {};
+      el.addEventListener = (type, fn) => listeners.set(`${id}:${type}`, fn);
+      el.focus = () => {};
+      el.showModal = () => { el.open = true; };
+      el.close = () => { el.open = false; };
+      return el;
+    };
+    for (const id of [
+      'androidSettingsBtn', 'androidSettingsFromGeneral', 'androidSettings', 'androidSettingsClose',
+      'androidWeatherForm', 'notificationSystemSettings', 'batteryOptimizationSection',
+      'batteryOptimizationSettings', 'widgetUpdate', 'widgetLocationSection', 'widgetLocationMode',
+      'widgetLocationStatus', 'widgetLocationActionWrap', 'widgetLocationAction',
+      'umbrellaSetting', 'morningTime', 'androidWeatherPlace', 'notificationPermission',
+      'batteryOptimizationStatus', 'appVersion', 'androidVersion', 'widgetUpdateStatus',
+      'notify-warnings', 'notify-rain', 'notify-morning', 'notify-umbrella',
+      'channel-warnings', 'channel-rain', 'channel-morning', 'channel-umbrella',
+    ]) attach(id);
+    env.context.document.querySelectorAll = () => [];
+    return { ...env, listeners };
+  };
+
+  // ブラウザ版（SorayomiAndroid なし）
+  const browser = makeEnv({});
+  browser.run('syncAndroidCurrentPlace(); renderWidgetLocationSettings(); bootAndroid();');
+  assert.equal(browser.element('widgetLocationSection').hidden, true);
+
+  // 古い APK（setCurrentPlace / getWidgetLocation / setWidgetLocation が無い）
+  const oldApk = makeEnv({
+    SorayomiAndroid: {
+      appVersion: () => '1.15.0',
+      setDefaultPlace: () => true,
+      setPlaces: () => true,
+      getWeatherSettings: () => JSON.stringify({ warnings: false, rain: false, morning: false, morningTime: '07:00', permission: 'granted', blockedChannels: [] }),
+      setWeatherSettings: () => true,
+      openNotificationSettings: () => {},
+      refreshWeatherWidget: () => 'queued',
+    },
+  });
+  oldApk.run('state.places = [{ id: "geo", name: "現在地", geo: true, lat: 35.68, lon: 139.76 }];');
+  oldApk.run('bootAndroid(); renderAndroidSettings(); syncAndroidPlace();');
+  assert.equal(oldApk.element('widgetLocationSection').hidden, true);
+});
+
+test('setCurrentPlace は取得成功時だけ送られ、重複送信を抑止する', async () => {
+  const sent = [];
+  const { context, element, run } = loadApp({
+    SorayomiAndroid: {
+      setDefaultPlace: () => true,
+      setPlaces: () => true,
+      setCurrentPlace(payload) { sent.push(JSON.parse(payload)); return true; },
+    },
+  });
+  element('refreshBtn').classList = { add() {}, remove() {} };
+  element('placeDlg').open = false;
+  element('tomorrowCard').dataset = {};
+  context.document.querySelector = () => ({ classList: { toggle() {} } });
+  run(`
+    state.places = [{ id: 'geo', name: '現在地（古い地点）', geo: true, lat: 35.6812, lon: 139.7671 }];
+    state.currentId = 'geo';
+    syncAndroidPlace();
+  `);
+  // localStorage 等に残っているだけの古い geo 座標は送らない
+  assert.equal(sent.length, 0);
+
+  // getPosition 失敗時は送らない
+  run(`
+    getPosition = async () => { throw new Error('位置情報の利用が許可されていません'); };
+    refreshSources = async () => {};
+    refreshNowcastPoint = async () => {};
+    radar.center = () => {};
+  `);
+  await run('refresh(true, true)');
+  assert.equal(sent.length, 0);
+
+  // getPosition 成功時は送る
+  run('getPosition = async () => ({ lat: 35.69384, lon: 139.70342 });');
+  await run('refresh(true, true)');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].lat, 35.6938);
+  assert.equal(sent[0].lon, 139.7034);
+
+  // 同じ内容は送り直さない
+  run('syncAndroidPlace();');
+  assert.equal(sent.length, 1);
+
+  // 地域名が更新されたときは送り直す
+  run(`
+    const geo = state.places[0];
+    geo.jma = { office: '130000', class10: '130010', code: '1310400', name: '新宿区' };
+    geo.jmaFor = locationKey(geo);
+    updateGeoName(geo, geo.jma);
+  `);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].name, '現在地（新宿区）');
+  assert.equal(sent[1].office, '130000');
+  assert.equal(sent[1].code, '1310400');
+
+  // 同じ内容をもう一度送ろうとしても増えない
+  run('syncAndroidPlace();');
+  assert.equal(sent.length, 2);
+  void context;
+});
+
+test('ウィジェット地点設定の表示・許可状態文言・切替と @current オープン', () => {
+  const modeCalls = [];
+  const actions = [];
+  let locState = { mode: 'current', permission: 'none', updatedAt: 0 };
+  const env = loadApp({
+    SorayomiAndroid: {
+      appVersion: () => '1.16.0',
+      setDefaultPlace: () => true,
+      setPlaces: () => true,
+      getWeatherSettings: () => JSON.stringify({ warnings: false, rain: false, morning: false, morningTime: '07:00', permission: 'granted', blockedChannels: [] }),
+      setWeatherSettings: () => true,
+      openNotificationSettings: () => {},
+      refreshWeatherWidget: () => 'queued',
+      getWidgetLocation: () => JSON.stringify(locState),
+      setWidgetLocation(mode) { modeCalls.push(mode); locState = { ...locState, mode }; return true; },
+      requestWidgetLocationPermission() { actions.push('request'); },
+      openLocationPermissionSettings() { actions.push('settings'); },
+    },
+  });
+  const listeners = new Map();
+  for (const id of [
+    'androidSettingsBtn', 'androidSettingsFromGeneral', 'androidSettings', 'androidSettingsClose',
+    'androidWeatherForm', 'notificationSystemSettings', 'batteryOptimizationSection',
+    'batteryOptimizationSettings', 'widgetUpdate', 'widgetLocationSection', 'widgetLocationMode',
+    'widgetLocationStatus', 'widgetLocationActionWrap', 'widgetLocationAction',
+    'umbrellaSetting', 'morningTime', 'androidWeatherPlace', 'notificationPermission',
+    'batteryOptimizationStatus', 'appVersion', 'androidVersion', 'widgetUpdateStatus',
+    'notify-warnings', 'notify-rain', 'notify-morning', 'notify-umbrella',
+    'channel-warnings', 'channel-rain', 'channel-morning', 'channel-umbrella',
+  ]) {
+    const el = env.element(id);
+    el.dataset = {};
+    el.addEventListener = (type, fn) => listeners.set(`${id}:${type}`, fn);
+    el.focus = () => {};
+    el.showModal = () => { el.open = true; };
+    el.close = () => { el.open = false; };
+  }
+  env.context.document.querySelectorAll = () => [];
+
+  // 起動時に許可を勝手には要求しない
+  env.run('bootAndroid();');
+  assert.deepEqual(actions, []);
+
+  // none
+  env.run('renderAndroidSettings();');
+  assert.equal(env.element('widgetLocationSection').hidden, false);
+  assert.equal(env.element('widgetLocationMode').value, 'current');
+  assert.equal(env.element('widgetLocationStatus').hidden, false);
+  assert.match(env.element('widgetLocationStatus').textContent, /位置情報が許可されていません/);
+  assert.equal(env.element('widgetLocationActionWrap').hidden, false);
+  assert.equal(env.element('widgetLocationAction').textContent, '位置情報を許可');
+  listeners.get('widgetLocationAction:click')();
+  assert.deepEqual(actions, ['request']);
+
+  // foreground
+  locState = { mode: 'current', permission: 'foreground', updatedAt: 100 };
+  env.run('renderAndroidSettings();');
+  assert.match(env.element('widgetLocationStatus').textContent, /常に許可/);
+  assert.equal(env.element('widgetLocationActionWrap').hidden, false);
+  assert.equal(env.element('widgetLocationAction').textContent, '常に許可の設定を開く');
+  listeners.get('widgetLocationAction:click')();
+  assert.deepEqual(actions, ['request', 'settings']);
+
+  // always
+  locState = { mode: 'current', permission: 'always', updatedAt: 200 };
+  env.run('renderAndroidSettings();');
+  assert.match(env.element('widgetLocationStatus').textContent, /約30分ごと/);
+  assert.equal(env.element('widgetLocationActionWrap').hidden, true);
+
+  // default へ切り替え
+  env.element('widgetLocationMode').value = 'default';
+  listeners.get('widgetLocationMode:change')();
+  assert.deepEqual(modeCalls, ['default']);
+  assert.equal(env.element('widgetLocationStatus').hidden, true);
+  assert.equal(env.element('widgetLocationActionWrap').hidden, true);
+
+  // sorayomiOpenWidget の @current（geo あり / なし）
+  const selected = [];
+  env.context.selected = selected;
+  env.run(`
+    selectPlace = (id) => selected.push(id);
+    setView = () => {};
+    state.places = [{ id: 'home', name: '自宅', lat: 35.68, lon: 139.76 }, { id: 'geo', name: '現在地', geo: true, lat: 35.69, lon: 139.70 }];
+    state.defaultId = 'home';
+    state.currentId = 'home';
+    window.sorayomiOpenWidget('now', '@current');
+  `);
+  assert.deepEqual(selected, ['geo']);
+  selected.length = 0;
+  env.run(`
+    state.places = [{ id: 'home', name: '自宅', lat: 35.68, lon: 139.76 }];
+    state.currentId = 'other';
+    window.sorayomiOpenWidget('now', '@current');
+  `);
+  assert.deepEqual(selected, ['home']);
+});

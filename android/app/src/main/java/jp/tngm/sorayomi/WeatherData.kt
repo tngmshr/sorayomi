@@ -16,11 +16,11 @@ import javax.net.ssl.HttpsURLConnection
 import kotlin.math.roundToInt
 
 internal object WeatherData {
-    fun get(url: String): String {
+    fun get(url: String, readTimeoutMs: Int = 12_000): String {
         val connection = URL(url).openConnection() as HttpsURLConnection
         return try {
             connection.connectTimeout = 10_000
-            connection.readTimeout = 12_000
+            connection.readTimeout = readTimeoutMs
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Accept", "application/json")
             if (connection.responseCode != 200) throw IOException("HTTP ${connection.responseCode}")
@@ -31,7 +31,7 @@ internal object WeatherData {
     }
 
     fun forecast(place: WeatherPlace): NativeForecast {
-        val data = get("https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}" +
+        val data = get("https://api.open-meteo.com/v1/forecast?latitude=${formatCoord4(place.lat)}&longitude=${formatCoord4(place.lon)}" +
             "&timezone=auto&forecast_days=5&past_hours=24&forecast_hours=98&wind_speed_unit=ms" +
             "&current=temperature_2m,weather_code,is_day,rain,showers,snowfall,wind_speed_10m" +
             "&hourly=temperature_2m,weather_code,is_day,rain,showers,snowfall,precipitation_probability" +

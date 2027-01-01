@@ -24,6 +24,7 @@ internal data class WidgetAppearance(
 )
 
 internal class WidgetPlaces(context: Context) {
+    private val appContext = context.applicationContext
     private val state = WeatherState(context)
     private val prefs = context.getSharedPreferences("widget_places", Context.MODE_PRIVATE)
 
@@ -38,7 +39,17 @@ internal class WidgetPlaces(context: Context) {
     }
 
     fun selection(id: Int): String? = prefs.getString("widget:$id", null)
-    fun place(id: Int): WeatherPlace? = selection(id)?.takeIf(String::isNotEmpty)?.let { registered[it] } ?: state.place
+    fun resolve(id: Int): ResolvedWidgetPlace? = resolveWidgetPlace(
+        selection = selection(id),
+        mode = state.widgetLocationMode,
+        hasLocationPermission = LocationPermission.hasForeground(appContext),
+        currentPlace = state.currentPlace,
+        defaultPlace = state.place,
+        registered = registered,
+    )
+    fun place(id: Int): WeatherPlace? = resolve(id)?.place
+    fun wantsCurrentLocation(id: Int): Boolean =
+        widgetWantsCurrentLocation(selection(id), state.widgetLocationMode)
 
     fun appearance(id: Int) = WidgetAppearance(
         WidgetTheme.entries.getOrElse(prefs.getInt("theme:$id", 0)) { WidgetTheme.AUTO },
@@ -94,18 +105,25 @@ class WidgetPlaceActivity : Activity() {
         }
 
         val places = WidgetPlaces(this)
+        val state = WeatherState(this)
         val options = places.registered.entries.toList()
-        val ids = listOf("") + options.map { it.key }
-        val defaultName = WeatherState(this).place?.name
-        val automatic = if (defaultName == null) "起動時の地点" else "起動時の地点（$defaultName）"
+        val ids = listOf(WIDGET_PLACE_AUTO, WIDGET_PLACE_CURRENT, WIDGET_PLACE_DEFAULT) + options.map { it.key }
+        val modeLabel = if (state.widgetLocationMode == WidgetLocationMode.CURRENT) "現在地" else "起動時の地点"
+        val followApp = "アプリの設定に合わせる（$modeLabel）"
+        val defaultName = state.place?.name
+        val defaultLabel = if (defaultName == null) "起動時の地点" else "起動時の地点（$defaultName）"
         val appearance = places.appearance(id)
         val padding = (24 * resources.displayMetrics.density).toInt()
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(padding, padding / 2, padding, 0)
         }
-        place = addChoice(panel, "地点", listOf(automatic) + options.map { it.value.name },
-            savedInstanceState?.getInt("place") ?: ids.indexOf(places.selection(id).orEmpty()).coerceAtLeast(0))
+        place = addChoice(
+            panel,
+            "地点",
+            listOf(followApp, "現在地", defaultLabel) + options.map { it.value.name },
+            savedInstanceState?.getInt("place") ?: ids.indexOf(places.selection(id).orEmpty()).coerceAtLeast(0),
+        )
         opacity = addChoice(panel, "背景の透明度", WidgetOpacity.entries.map { it.label },
             savedInstanceState?.getInt("opacity") ?: appearance.opacity.ordinal)
         theme = addChoice(panel, "配色", WidgetTheme.entries.map { it.label },
@@ -126,7 +144,9 @@ class WidgetPlaceActivity : Activity() {
                     ))
                     AdvancedWidgets.render(this, id)
                     WeatherWork.configure(this)
-                    if (places.place(id) != null) WeatherWork.enqueueRefresh(this, id)
+                    if (places.place(id) != null || (places.wantsCurrentLocation(id) && LocationPermission.hasForeground(this))) {
+                        WeatherWork.enqueueRefresh(this, id)
+                    }
                 }
                 setResult(RESULT_OK, result)
                 finish()
