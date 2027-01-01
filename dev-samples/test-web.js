@@ -56,69 +56,272 @@ function forecastFixture() {
   });
   return {
     utc_offset_seconds: 9 * 3600, current: { time: reference },
-    hourly: series(hour, 20), minutely_15: series(15 * minute, 12),
+    hourly: series(hour, 20),
     daily: { time: ['2026-12-04', '2026-12-05'], precipitation_probability_max: [50, 20] },
   };
 }
 
-test('15分値は2時間の目安。にわか雨と雪を分け、欠測は時間別へ', () => {
-  const { context, run } = loadApp();
-  const f = context.f = forecastFixture();
-  f.minutely_15.showers[2] = 0.3;
-  f.hourly.rain[2] = 0.7;
-  const near = run(`rainOutlook(f, '${reference}')`);
-  assert.match(near.message, /この先2時間のうちに雨の予測（目安）/);
-  assert.doesNotMatch(near.message, /分で|まもなく|止み/);
-  assert.match(near.later, /12時ごろから雨/);
-  assert.equal(run("rainOutlook(f, '2026-12-04T10:15').later"), 'その後は雨の可能性。');
+test('降水ナウキャストの画素色分類は8色＋透明2種のみ完全一致し、近い色や半透明は不明にする', () => {
+  const expected = [
+    [[0, 0, 0, 0], 0, '降水なし'],
+    [[255, 255, 255, 0], 0, '降水なし'],
+    [[242, 242, 255, 255], 1, '0〜1mm/h未満'],
+    [[160, 210, 255, 255], 2, '1〜5mm/h'],
+    [[33, 140, 255, 255], 3, '5〜10mm/h'],
+    [[0, 65, 255, 255], 4, '10〜20mm/h'],
+    [[250, 245, 0, 255], 5, '20〜30mm/h'],
+    [[255, 153, 0, 255], 6, '30〜50mm/h'],
+    [[255, 40, 0, 255], 7, '50〜80mm/h'],
+    [[180, 0, 104, 255], 8, '80mm/h以上'],
+  ];
+  for (const [[r, g, b, a], level, label] of expected) {
+    const actual = radarForecast.classifyNowcastPixel(r, g, b, a);
+    assert.ok(actual, `${r},${g},${b},${a}`);
+    assert.equal(actual.level, level);
+    assert.equal(actual.label, label);
+  }
+  assert.equal(radarForecast.classifyNowcastPixel(12, 34, 56, 0).level, 0);
+  for (const bad of [
+    [160, 210, 254, 255], // #a0d2ff に近いが1だけ違う
+    [160, 210, 255, 128], // 半透明
+    [255, 255, 255, 255], // 不透明の白
+    [0, 0, 0, 255],       // 不透明の黒
+    [242, 242, 255, 254], // alpha 254
+    [160.5, 210, 255, 255],
+    [-1, 0, 0, 255],
+    [0, 0, 256, 255],
+    [NaN, 0, 0, 255],
+  ]) assert.equal(radarForecast.classifyNowcastPixel(...bad), null, bad.join(','));
+});
 
-  f.minutely_15.showers[2] = 0;
-  f.minutely_15.snowfall[2] = 0.3;
-  f.hourly.rain[2] = 0;
-  f.hourly.snowfall[2] = 1.5;
-  f.hourly.precipitation[2] = 1;
-  f.hourly.precipitation_probability[2] = 90;
-  assert.match(run(`rainOutlook(f, '${reference}').message`), /雪の予測/);
-  const daily = run(`todayPrecipitation(f, 0, '${reference}')`);
-  assert.equal(daily.remaining, 90);
-  assert.equal(daily.rain, 0);
-  assert.equal(daily.snow, 1.5);
-  assert.match(run(`umbrellaGuide(todayPrecipitation(f, 0, '${reference}')).join(' ')`), /雪に備えて/);
-  for (const code of [
-    `rainOutlook(f, '${reference}').message`, `fifteenHourRain(f.hourly, '${reference}')`,
-    `umbrellaGuide(todayPrecipitation(f, 0, '${reference}')).join(' ')`,
-  ]) assert.doesNotMatch(run(code), /雨|傘|☂/);
-  assert.equal(run('precipitationWeatherCode({weather_code: 61, rain: 0, showers: 0, snowfall: 0.4})'), 73);
+test('緯度経度からズーム10のタイル座標と256px内の画素座標を計算する', () => {
+  // 別計算（asinh(tan(latRad)) を使用）で照合する。
+  const independent = (lat, lon) => {
+    const n = 1024;
+    const rad = (lat * Math.PI) / 180;
+    const xf = ((lon + 180) / 360) * n;
+    const yf = ((1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2) * n;
+    const x = Math.min(n - 1, Math.max(0, Math.floor(xf)));
+    const y = Math.min(n - 1, Math.max(0, Math.floor(yf)));
+    const px = Math.min(255, Math.max(0, Math.floor((xf - x) * 256)));
+    const py = Math.min(255, Math.max(0, Math.floor((yf - y) * 256)));
+    return { z: 10, x, y, px, py };
+  };
+  const points = [
+    [tokyo.lat, tokyo.lon, 909, 403], // 東京駅
+    [43.068661, 141.350755, 914, 376], // 札幌駅
+    [26.2124, 127.6809, 875, 434], // 那覇
+    [0, 0, 512, 512], // 赤道・本初子午線
+    [0, -180, 0, 512],
+    [0, 180, 1023, 512],
+  ];
+  for (const [lat, lon, x, y] of points) {
+    const actual = radarForecast.latLonToNowcastTile(lat, lon);
+    assert.deepEqual(actual, independent(lat, lon));
+    assert.equal(actual.x, x);
+    assert.equal(actual.y, y);
+    assert.ok(actual.px >= 0 && actual.px <= 255);
+    assert.ok(actual.py >= 0 && actual.py <= 255);
+  }
+  assert.equal(radarForecast.latLonToNowcastTile(90, 0), null);
+  assert.equal(radarForecast.latLonToNowcastTile(35, 181), null);
+  assert.equal(radarForecast.latLonToNowcastTile(NaN, 139), null);
+});
 
-  f.minutely_15.snowfall[0] = null;
-  assert.match(run(`rainOutlook(f, '${reference}').message`), /2時間のうちに雪/);
-  f.minutely_15.snowfall[2] = 0;
-  assert.equal(run(`minutelyRain(f, '${reference}')`), null);
-  assert.match(run(`rainOutlook(f, '${reference}').message`), /12時ごろから雪/);
-  f.minutely_15.snowfall[0] = 0;
-  f.minutely_15.time[3] = f.minutely_15.time[4];
-  assert.equal(run(`minutelyRain(f, '${reference}')`), null);
+test('ナウキャスト見通しの判定（start/stop/none/continues・境界・不明・古さ・60分上限）', () => {
+  const baseMs = Date.parse('2026-12-04T01:15:00Z'); // JST 10:15
+  const base = stamp(baseMs);
+  const frameAt = (offsetMin, b = base) => ({ basetime: b, validtime: stamp(baseMs + offsetMin * minute), elements: ['hrpns'] });
+  const level = (i) => radarForecast.NOWCAST_LEVELS[i];
+
+  // N1最新＋N2全12コマを選択し、60分超のN2は除外する。
+  const n1 = [frameAt(-10, stamp(baseMs - 10 * minute)), frameAt(-5, stamp(baseMs - 5 * minute)), frameAt(0)];
+  const n2 = [...Array.from({ length: 12 }, (_, i) => frameAt((i + 1) * 5)), frameAt(65)];
+  const selected = radarForecast.selectNowcastPointFrames(n1, n2);
+  assert.equal(selected.length, 13);
+  assert.equal(selected[0].validtime, stamp(baseMs));
+  assert.equal(selected.at(-1).validtime, stamp(baseMs + 60 * minute));
+
+  // start: 10:15時点、10:35（20分後）に1〜5mm/h
+  const startLevels = selected.map((_, i) => (i === 4 ? level(2) : level(0)));
+  const start = radarForecast.evaluateNowcastOutlook(selected, startLevels, baseMs);
+  assert.equal(start.kind, 'start');
+  assert.equal(radarForecast.formatNowcastMessage(start), '10:35（約20分後）に雨や雪が降り出す見込み');
+
+  // stop: 現在1〜5mm/h、10:35（20分後）に0〜1mm/h未満（しきい値1mm/h未満）
+  const stopLevels = selected.map((_, i) => (i < 4 ? level(2) : level(1)));
+  const stop = radarForecast.evaluateNowcastOutlook(selected, stopLevels, baseMs);
+  assert.equal(stop.kind, 'stop');
+  assert.equal(radarForecast.formatNowcastMessage(stop), '10:35（約20分後）に1mm/h未満になる見込み');
+
+  // 0〜1mm/h未満は雨に数えない（none）
+  const drizzleLevels = selected.map(() => level(1));
+  const none = radarForecast.evaluateNowcastOutlook(selected, drizzleLevels, baseMs);
+  assert.equal(none.kind, 'none');
+  assert.equal(radarForecast.formatNowcastMessage(none), '11:15まで、1mm/h以上の予測はありません');
+
+  // continues: 全コマ1mm/h以上
+  const wetLevels = selected.map(() => level(3));
+  const continues = radarForecast.evaluateNowcastOutlook(selected, wetLevels, baseMs);
+  assert.equal(continues.kind, 'continues');
+  assert.equal(radarForecast.formatNowcastMessage(continues), '11:15まで、1mm/h以上の雨や雪が続く予測です');
+
+  // 1mm/h区分の境目（level 1→2 で start、level 2→1 で stop）
+  const edgeStart = radarForecast.evaluateNowcastOutlook(selected, selected.map((_, i) => (i === 1 ? level(2) : level(1))), baseMs);
+  assert.equal(edgeStart.kind, 'start');
+  assert.equal(edgeStart.minutesAfter, 5);
+  const edgeStop = radarForecast.evaluateNowcastOutlook(selected, selected.map((_, i) => (i === 0 ? level(2) : level(1))), baseMs);
+  assert.equal(edgeStop.kind, 'stop');
+  assert.equal(edgeStop.minutesAfter, 5);
+
+  // 1コマでも不明なら unknown
+  const withNull = [...startLevels];
+  withNull[7] = null;
+  const unknown = radarForecast.evaluateNowcastOutlook(selected, withNull, baseMs);
+  assert.equal(unknown.kind, 'unknown');
+  assert.equal(radarForecast.formatNowcastMessage(unknown), '雨雲の予測を取得できませんでした');
+
+  // basetime 20分ちょうどは有効、20分+1msは unknown
+  assert.equal(radarForecast.evaluateNowcastOutlook(selected, drizzleLevels, baseMs + 20 * minute).kind, 'none');
+  assert.equal(radarForecast.evaluateNowcastOutlook(selected, drizzleLevels, baseMs + 20 * minute + 1).kind, 'unknown');
+
+  // validtime <= 今 の選び方（時計が10:19:50に進むと 10:15 が現在、10:20 は最低1分後）
+  const tick = radarForecast.evaluateNowcastOutlook(selected, startLevels, baseMs + 4 * minute + 50000);
+  assert.equal(tick.current.frame.validtime, stamp(baseMs));
+  assert.equal(tick.minutesAfter, 15);
+  const minOne = radarForecast.evaluateNowcastOutlook(selected, selected.map((_, i) => (i === 1 ? level(2) : level(0))), baseMs + 4 * minute + 50000);
+  assert.equal(minOne.minutesAfter, 1);
+
+  // 現在コマ無し・この先コマ無し → unknown
+  assert.equal(radarForecast.evaluateNowcastOutlook(selected, drizzleLevels, baseMs - 1).kind, 'unknown');
+  assert.equal(radarForecast.evaluateNowcastOutlook([selected[0]], [level(0)], baseMs).kind, 'unknown');
+
+  // 60分より先を言わない（65分先に雨があっても none、最終時刻は 11:15）
+  const extendedFrames = [...selected, frameAt(65)];
+  const extendedLevels = [...drizzleLevels, level(4)];
+  const capped = radarForecast.evaluateNowcastOutlook(extendedFrames, extendedLevels, baseMs);
+  assert.equal(capped.kind, 'none');
+  assert.equal(radarForecast.formatNowcastMessage(capped), '11:15まで、1mm/h以上の予測はありません');
+
+  // 対象外メッセージ
+  assert.equal(radarForecast.formatNowcastMessage({ kind: 'outside' }), 'この地点は降水ナウキャストの対象外です（国外など）');
+});
+
+test('降水ナウキャスト取得は国外を対象外とし、あいまいな国内区域は取得し、切替と時計更新に追従する', async () => {
+  const baseMs = Date.parse('2026-12-04T01:15:00Z'); // JST 10:15
+  const { context, element, setNow, run } = loadApp();
+  setNow(baseMs);
+  context.foreign = { id: 'paris', name: 'Paris', lat: 48.8566, lon: 2.3522 };
+  context.ambiguous = { id: 'split', name: '試験市', lat: 35.6895, lon: 139.6917 };
+  const frameAt = (offsetMin) => ({ basetime: stamp(baseMs), validtime: stamp(baseMs + offsetMin * minute), elements: ['hrpns'] });
+  const n1 = [frameAt(0)];
+  const n2 = Array.from({ length: 12 }, (_, i) => frameAt((i + 1) * 5));
+  context.n1 = n1;
+  context.n2 = n2;
+
+  run(`
+    let tileCalls = 0;
+    const waiting = new Map();
+    resolveJma = async (p) => p === foreign ? false : p === ambiguous ? { ambiguous: true } : { code: '1310400', office: '130000' };
+    getJSON = async (url) => url.includes('targetTimes_N1') ? n1 : url.includes('targetTimes_N2') ? n2 : [];
+    readNowcastTilePixel = (url) => {
+      tileCalls++;
+      return new Promise((resolve) => waiting.set(url + '#' + tileCalls, resolve));
+    };
+  `);
+
+  // 国外はタイルを取らず対象外表示・詳細一覧非表示
+  run('state.places = [foreign, tokyo, ambiguous]; state.currentId = foreign.id;');
+  await run('refreshNowcastPoint(foreign, true)');
+  assert.equal(run('tileCalls'), 0);
+  assert.equal(element('rainSoon').textContent, 'この地点は降水ナウキャストの対象外です（国外など）');
+  assert.equal(element('nowcastDetail').hidden, true);
+  assert.equal(element('rainSoonMeta').hidden, true);
+
+  // { ambiguous: true } は国内なのでタイル取得に進む
+  run('state.currentId = ambiguous.id; resetNowcastPoint(ambiguous);');
+  const ambPromise = run('refreshNowcastPoint(ambiguous, true)');
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.ok(run('tileCalls') > 0);
+  // 地点を素早く東京駅へ切り替え、前の地点の結果を後から返しても上書きされない
+  run('state.currentId = tokyo.id; resetNowcastPoint(tokyo);');
+  const tokyoPromise = run('refreshNowcastPoint(tokyo, true)');
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  run(`
+    for (const [key, resolve] of waiting) {
+      if (Number(key.split('#')[1]) <= 13) resolve(radarForecast.NOWCAST_LEVELS[4]);
+    }
+  `);
+  await ambPromise;
+  assert.equal(element('rainSoon').textContent, '雨雲の予測を読み込み中…');
+  run(`
+    for (const [key, resolve] of waiting) {
+      const idx = Number(key.split('#')[1]) - 14;
+      resolve(idx === 4 ? radarForecast.NOWCAST_LEVELS[2] : radarForecast.NOWCAST_LEVELS[0]);
+    }
+  `);
+  await tokyoPromise;
+  assert.equal(element('rainSoon').textContent, '10:35（約20分後）に雨や雪が降り出す見込み');
+  assert.match(element('rainSoonMeta').innerHTML, /https:\/\/www\.jma\.go\.jp\/bosai\/nowc\//);
+  assert.match(element('rainSoonMeta').innerHTML, /10:15発表/);
+  assert.equal(element('nowcastDetail').hidden, false);
+  assert.match(element('nowcastList').innerHTML, /10:15.*現在.*降水なし/);
+  assert.match(element('nowcastList').innerHTML, /10:35.*1〜5mm\/h/);
+
+  // 時計を進めて updateForecastClock() → 再取得せずに保存済みコマから選び直す
+  const callsBefore = run('tileCalls');
+  setNow(baseMs + 10 * minute); // 10:25
+  run('updateForecastClock()');
+  assert.equal(run('tileCalls'), callsBefore);
+  assert.equal(element('rainSoon').textContent, '10:35（約10分後）に雨や雪が降り出す見込み');
+
+  // 古いキャッシュに minutely_15 が残っていても renderForecast() は壊れない
+  const old = forecastFixture();
+  Object.assign(old.current, { apparent_temperature: 10, relative_humidity_2m: 50, wind_speed_10m: 2, wind_direction_10m: 0, is_day: 1, weather_code: 1, temperature_2m: 12 });
+  Object.assign(old.hourly, {
+    temperature_2m: old.hourly.time.map(() => 12), weather_code: old.hourly.time.map(() => 1),
+    is_day: old.hourly.time.map(() => 1), wind_speed_10m: old.hourly.time.map(() => 2),
+    wind_direction_10m: old.hourly.time.map(() => 0), relative_humidity_2m: old.hourly.time.map(() => 50),
+    pressure_msl: old.hourly.time.map(() => 1013),
+  });
+  Object.assign(old.daily, {
+    temperature_2m_max: [15, 16], temperature_2m_min: [5, 6],
+    precipitation_sum: [0, 0], uv_index_max: [3, 3],
+    sunrise: ['2026-12-04T06:30', '2026-12-05T06:31'], sunset: ['2026-12-04T16:30', '2026-12-05T16:30'],
+    wind_speed_10m_max: [4, 4], weather_code: [1, 1],
+  });
+  old.minutely_15 = { time: ['2026-12-04T10:00'], rain: [1], showers: [0], snowfall: [0] };
+  context.old = old;
+  context.document.querySelector = () => ({ classList: { toggle() {} } });
+  element('tomorrowCard').dataset = {};
+  run('state.forecast = old; renderForecast();');
+  assert.equal(element('rainSoon').textContent, '10:35（約10分後）に雨や雪が降り出す見込み');
 });
 
 test('1時間の積算は終端から1時間戻す。翌日0時の積算は前日分', () => {
   const { context, run } = loadApp();
   const f = context.f = forecastFixture();
-  delete f.minutely_15;
   f.hourly.showers[1] = 0.6;
   f.hourly.precipitation_probability[13] = 90;
   f.hourly.precipitation_probability[14] = 100;
   f.hourly.showers[13] = 1;
   f.hourly.showers[14] = 2;
-  assert.match(run(`rainOutlook(f, '${reference}').message`), /11時ごろから雨/);
-  assert.match(run(`fifteenHourRain(f.hourly, '${reference}')`), /11時ごろ/);
   assert.equal(run("new Date(hourlyIntervalStart('2026-12-05T00:00')).toISOString()"), '2026-12-04T23:00:00.000Z');
   assert.equal(run("todayPrecipitation(f, 0, '2026-12-04T23:30').rain"), 1);
-  assert.match(run("rainOutlook(f, '2026-12-04T23:30').message"), /今の時間帯/);
-  f.hourly.showers[13] = 0;
-  assert.match(run("rainOutlook(f, '2026-12-04T23:30').message"), /明日0時ごろから雨/);
   assert.equal(run("todayPrecipitation(f, 1, '2026-12-05T00:00').rain"), 2);
   assert.equal(run('precipitationTypes({ precipitation: 1, weather_code: 3 }).rain'), null);
   assert.equal(run('precipitationTypes({ precipitation: 1, weather_code: 73 }).rain'), 0);
+  const snowForecast = context.snowForecast = forecastFixture();
+  snowForecast.hourly.snowfall[2] = 1.5;
+  snowForecast.hourly.precipitation[2] = 1;
+  snowForecast.hourly.precipitation_probability[2] = 90;
+  const daily = run(`todayPrecipitation(snowForecast, 0, '${reference}')`);
+  assert.equal(daily.remaining, 90);
+  assert.equal(daily.rain, 0);
+  assert.equal(daily.snow, 1.5);
+  assert.match(run(`umbrellaGuide(todayPrecipitation(snowForecast, 0, '${reference}')).join(' ')`), /雪に備えて/);
+  assert.doesNotMatch(run(`umbrellaGuide(todayPrecipitation(snowForecast, 0, '${reference}')).join(' ')`), /雨|傘|☂/);
+  assert.equal(run('precipitationWeatherCode({weather_code: 61, rain: 0, showers: 0, snowfall: 0.4})'), 73);
 });
 
 test('今日と共有の降水確率は、翌日0時の積算を含む同じ時間別予報で集計する', () => {
@@ -402,27 +605,17 @@ test('表示中の予報は鮮度と日付で更新し、通信失敗後の再�
   assert.equal(run('calls[3]'), 'forecast,jmaForecast');
 });
 
-test('対象時間の欠測・重複で降水が少ないと断定せず、判明した雨は表示する', () => {
+test('対象時間の欠測・重複で降水が少ないと断定せず、判明した雨は傘の目安に表示する', () => {
   const { context, run } = loadApp();
   const f = context.f = forecastFixture();
-  delete f.minutely_15;
-  const outlook = () => run(`rainOutlook(f, '${reference}').message`);
   const umbrella = () => run(`umbrellaGuide(todayPrecipitation(f, 0, '${reference}')).join(' ')`);
-  assert.match(outlook(), /降水の可能性が低め/);
   assert.match(umbrella(), /不要/);
   f.hourly.rain[2] = null;
-  assert.doesNotMatch(outlook(), /低め/);
   assert.doesNotMatch(umbrella(), /不要/);
   f.hourly.rain[2] = 0;
-  f.hourly.precipitation_probability[5] = null;
-  assert.doesNotMatch(outlook(), /低め/);
-  f.hourly.precipitation_probability[5] = 0;
   f.hourly.time[3] = f.hourly.time[4];
-  assert.doesNotMatch(outlook(), /低め/);
-  assert.doesNotMatch(run(`fifteenHourRain(f.hourly, '${reference}')`), /低め/);
   assert.doesNotMatch(umbrella(), /不要/);
   f.hourly.showers[1] = 0.7;
-  assert.match(outlook(), /11時ごろから雨/);
   assert.match(umbrella(), /折りたたみ/);
   assert.equal(run('windDir(null)'), '—');
   assert.equal(run('windDir(0)'), '北');

@@ -2,11 +2,10 @@
    予報: Open-Meteo・気象庁 / 警報・雨雲・雷: 気象庁 / 地名: 国土地理院 */
 'use strict';
 
-const VERSION = '1.14.0';
+const VERSION = '1.15.0';
 const STALE_MS = 10 * 60 * 1000;
 const FORECAST_AGE_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
-const QUARTER_MS = 15 * 60 * 1000;
 const RADAR_REFRESH_MS = 5 * 60 * 1000;
 const CHART_STEP = 57;
 const ANDROID = window.SorayomiAndroid;
@@ -223,8 +222,6 @@ async function fetchForecast(p) {
     current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation,rain,showers,snowfall,is_day',
     hourly: 'temperature_2m,precipitation_probability,precipitation,rain,showers,snowfall,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day,relative_humidity_2m,pressure_msl',
     daily: 'weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,snowfall_sum,sunrise,sunset,sunshine_duration,uv_index_max,wind_speed_10m_max,wind_gusts_10m_max',
-    minutely_15: 'rain,showers,snowfall',
-    forecast_minutely_15: '11',
   });
   const forecast = await getJSON('https://api.open-meteo.com/v1/forecast?' + q);
   if (!forecast.current?.time || !forecast.hourly?.time?.length || !forecast.daily?.time?.length) {
@@ -789,8 +786,6 @@ function renderForecast() {
   if (!f) {
     $('nextHours').hidden = true;
     $('tomorrowCard').hidden = true;
-    $('rainLater').hidden = true;
-    $('rain15').hidden = true;
     $('nowGrid').replaceChildren();
     $('hourChart').hidden = true;
     $('lifeGuide').hidden = true;
@@ -816,7 +811,6 @@ function renderForecast() {
   const comparison = today >= 0 ? compareYesterday(d, today) : '';
 
   const i0 = hourIndexNow(f, drawnForecastTime);
-  renderRainOutlook(f, drawnForecastTime);
   renderNextHours(f, i0);
   renderTomorrow(f, today + 1);
   const sunrise = d.sunrise?.[today], sunset = d.sunset?.[today];
@@ -903,18 +897,10 @@ function openWeekDay(date) {
 let drawnForecastTime = '';
 let drawnJmaDate = '';
 const jmaDate = (now = Date.now(), days = 0) => new Date(now + (9 + 24 * days) * HOUR_MS).toISOString().slice(0, 10);
-function renderRainOutlook(f, reference) {
-  const { message, later } = rainOutlook(f, reference);
-  $('rainSoon').textContent = message;
-  $('rainLater').textContent = later || '';
-  $('rainLater').hidden = !later;
-  const summary = fifteenHourRain(f.hourly, reference);
-  $('rain15Text').textContent = summary;
-  $('rain15').hidden = !summary;
-}
 
 function updateForecastClock() {
   updateForecastAge();
+  renderNowcastOutlook();
   if (drawnJmaDate !== jmaDate()) renderJmaForecast(state.jmaForecast);
   const f = state.forecast;
   if (!f) return;
@@ -928,7 +914,6 @@ function updateForecastClock() {
     const today = todayIndex(f, time);
     const precipitation = todayPrecipitation(f, today, time);
     $('nowPop').textContent = todayPopText(precipitation);
-    renderRainOutlook(f, time);
     renderNextHours(f, hourIndexNow(f, time));
     updateUmbrella(precipitation);
   }
@@ -1000,103 +985,160 @@ function precipitationWeatherCode(series, i) {
   return rain === 0 && snow > 0 ? 73 : code;
 }
 
-function minutelyRain(f, reference = forecastLocalTime(f)) {
-  const series = f.minutely_15;
-  if (!series?.time) return null;
-  const now = Date.parse(reference + 'Z');
-  if (!Number.isFinite(now)) return null;
-  const firstEnd = Math.floor(now / QUARTER_MS) * QUARTER_MS + QUARTER_MS;
-  let rain = false, snow = false, dry = false, complete = true;
-  // 直前15分の積算値。欠測がある場合も、確認できた雨や雪は案内する。
-  for (let end = firstEnd; end - QUARTER_MS < now + 2 * HOUR_MS; end += QUARTER_MS) {
-    const i = series.time.indexOf(new Date(end).toISOString().slice(0, 16));
-    const amounts = precipitationTypes(series, i);
-    complete &&= amounts.rain !== null && amounts.snow !== null;
-    rain ||= amounts.rain >= 0.1;
-    snow ||= amounts.snow > 0;
-    dry ||= amounts.rain !== null && amounts.rain < 0.1 && amounts.snow === 0;
-  }
-  return complete || rain || snow ? { rain, snow, dry: dry || !complete } : null;
-}
-
-const hourlyWet = (prob, mm) => (prob >= 50 && mm >= 0.1) || mm >= 0.5;
-function periodPrecipitation(period, now) {
-  return {
-    rain: period.start <= now ? period.rain >= 0.3 || hourlyWet(period.prob, period.rain) : hourlyWet(period.prob, period.rain),
-    snow: period.snow > 0,
-  };
-}
-
-function precipitationLabel({ rain, snow }) {
-  return rain && snow ? '雨や雪' : snow ? '雪' : '雨';
-}
-
 function outlookTime(start, reference) {
   const { y, m, d, hh } = parseLocal(new Date(start).toISOString());
   const date = `${y}-${pad(m)}-${pad(d)}`;
   return `${date === reference.slice(0, 10) ? '' : '明日'}${hh}時`;
 }
 
-function fifteenHourRain(hourly, reference) {
-  const now = Date.parse(reference + 'Z');
-  if (!Number.isFinite(now)) return '';
-  const periods = hourlyPeriods(hourly, now, now + 15 * HOUR_MS);
-  if (!periods.some((p) => p.rain !== null || p.snow !== null)) return '';
-  const missing = !completePrecipitation(periods, now, now + 15 * HOUR_MS);
-  const groups = { rain: [], snow: [] };
-  for (const kind of Object.keys(groups)) {
-    let previous;
-    for (const p of periods) {
-      if (!periodPrecipitation(p, now)[kind]) continue;
-      if (p.start !== previous + HOUR_MS) groups[kind].push(p.start);
-      previous = p.start;
+const nowcastPoint = {
+  generation: 0,
+  placeKey: '',
+  status: 'idle', // 'idle' | 'loading' | 'ready' | 'outside' | 'error'
+  data: null,
+  inFlight: null,
+  attemptedAt: 0,
+  loadedAt: 0,
+};
+
+let nowcastCanvas = null;
+async function readNowcastTilePixel(url, px, py, timeoutMs = 10000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  let bitmap = null;
+  try {
+    const res = await fetch(url, { mode: 'cors', signal: ctl.signal, cache: 'no-store' });
+    if (res.status !== 200) return null;
+    const blob = await res.blob();
+    bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    if (bitmap.width !== 256 || bitmap.height !== 256) return null;
+    if (!nowcastCanvas) {
+      nowcastCanvas = document.createElement('canvas');
+      nowcastCanvas.width = 256;
+      nowcastCanvas.height = 256;
     }
+    const ctx = nowcastCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.drawImage(bitmap, 0, 0);
+    const { data } = ctx.getImageData(px, py, 1, 1);
+    return radarForecast.classifyNowcastPixel(data[0], data[1], data[2], data[3]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    bitmap?.close?.();
   }
-  const labels = Object.entries(groups).flatMap(([kind, starts]) => {
-    if (!starts.length) return [];
-    const times = starts.slice(0, 2).map((start) => start <= now ? '今の時間帯' : `${outlookTime(start, reference)}ごろ`);
-    return [`${times.join('・')}${starts.length > 2 ? 'など' : ''}に${kind === 'rain' ? '雨' : '雪'}の可能性`];
-  });
-  return labels.join(' ／ ') || (missing ? '一部の時間帯はデータなし' : '降水の可能性は低め');
 }
 
-function rainOutlook(f, reference = forecastLocalTime(f)) {
-  const now = Date.parse(reference + 'Z');
-  const until = now + 6 * HOUR_MS;
-  const near = minutelyRain(f, reference);
-  const nearEnd = now + 2 * HOUR_MS;
-  const periods = hourlyPeriods(f.hourly, near ? nearEnd : now, until);
-  const first = periods.find((p) => {
-    const { rain, snow } = periodPrecipitation(p, now);
-    return rain || snow;
-  });
-  if (near) {
-    const label = precipitationLabel(near);
-    const icon = near.snow && !near.rain ? '❄' : '☂';
-    const message = near.rain || near.snow
-      ? `${icon} この先2時間${near.dry || (near.rain && near.snow) ? 'のうちに' : 'は'}${label}の予測（目安）。`
-      : '☀ この先2時間は降水の可能性が低めです（目安）。';
-    if (!first) return { message };
-    const laterLabel = precipitationLabel(periodPrecipitation(first, now));
-    if (!near.dry && label === laterLabel && first.start <= nearEnd) {
-      return { message, later: `その後も${laterLabel}の可能性。` };
+async function fetchNowcastPoint(place) {
+  const area = await resolveJma(place);
+  if (area === false) return { outside: true };
+  const tile = radarForecast.latLonToNowcastTile(place.lat, place.lon);
+  if (!tile) return { frames: [], levels: [] };
+  const [n1, n2] = await Promise.all([
+    getJSON(`${NOWCAST}/targetTimes_N1.json`, 10000),
+    getJSON(`${NOWCAST}/targetTimes_N2.json`, 10000),
+  ]);
+  const frames = radarForecast.selectNowcastPointFrames(n1, n2);
+  if (!frames.length) return { frames: [], levels: [] };
+  const levels = await Promise.all(
+    frames.map((frame) => readNowcastTilePixel(
+      `${NOWCAST}/${frame.basetime}/none/${frame.validtime}/surf/hrpns/10/${tile.x}/${tile.y}.png`,
+      tile.px,
+      tile.py
+    ))
+  );
+  return { frames, levels };
+}
+
+function resetNowcastPoint(place) {
+  nowcastPoint.generation++;
+  nowcastPoint.inFlight = null;
+  nowcastPoint.data = null;
+  nowcastPoint.attemptedAt = 0;
+  nowcastPoint.loadedAt = 0;
+  nowcastPoint.placeKey = validCoordinates(place) ? locationKey(place) : '';
+  nowcastPoint.status = !validCoordinates(place) ? 'idle' : navigator.onLine === false ? 'error' : 'loading';
+  renderNowcastOutlook();
+}
+
+function refreshNowcastPoint(place = currentPlace(), force = false) {
+  if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+  if (!validCoordinates(place) || currentPlace() !== place) return;
+  const key = locationKey(place);
+  if (nowcastPoint.inFlight && nowcastPoint.inFlight.place === place && nowcastPoint.inFlight.key === key) {
+    return nowcastPoint.inFlight.promise;
+  }
+  if (!force && nowcastPoint.placeKey === key && nowcastPoint.status !== 'idle'
+      && nowcastPoint.attemptedAt > 0 && Date.now() - nowcastPoint.attemptedAt < RADAR_REFRESH_MS) {
+    return;
+  }
+  const generation = ++nowcastPoint.generation;
+  nowcastPoint.placeKey = key;
+  nowcastPoint.attemptedAt = Date.now();
+  if (!nowcastPoint.data && nowcastPoint.status !== 'outside') {
+    nowcastPoint.status = 'loading';
+    renderNowcastOutlook();
+  }
+  const promise = fetchNowcastPoint(place).then((result) => {
+    if (generation !== nowcastPoint.generation || currentPlace() !== place || locationKey(place) !== key) return;
+    if (result.outside) {
+      nowcastPoint.status = 'outside';
+      nowcastPoint.data = null;
+    } else {
+      nowcastPoint.status = 'ready';
+      nowcastPoint.data = { frames: result.frames, levels: result.levels };
     }
-    // 境目をまたぐ1時間は、15分値の範囲と重なるため開始時刻を案内しない。
-    const laterTime = first.start >= nearEnd ? `${outlookTime(first.start, reference)}ごろから` : '';
-    return { message, later: `その後は${laterTime}${laterLabel}の可能性。` };
+    nowcastPoint.loadedAt = Date.now();
+    renderNowcastOutlook();
+  }).catch(() => {
+    if (generation !== nowcastPoint.generation || currentPlace() !== place || locationKey(place) !== key) return;
+    if (!nowcastPoint.data) nowcastPoint.status = 'error';
+    renderNowcastOutlook();
+  }).finally(() => {
+    if (nowcastPoint.inFlight?.promise === promise) nowcastPoint.inFlight = null;
+  });
+  nowcastPoint.inFlight = { place, key, promise };
+  return promise;
+}
+
+function renderNowcastOutlook(now = Date.now()) {
+  const soon = $('rainSoon'), meta = $('rainSoonMeta'), detail = $('nowcastDetail'), list = $('nowcastList');
+  if (nowcastPoint.status === 'idle') {
+    soon.textContent = '';
+    meta.hidden = true;
+    detail.hidden = true;
+    list.replaceChildren();
+    return;
   }
-  if (first) {
-    const type = periodPrecipitation(first, now);
-    const time = first.start <= now ? '今の時間帯は' : `${outlookTime(first.start, reference)}ごろから`;
-    return { message: `${type.snow && !type.rain ? '❄' : '☂'} ${time}${precipitationLabel(type)}の可能性。` };
+  if (nowcastPoint.status === 'loading' || nowcastPoint.status === 'outside') {
+    soon.textContent = radarForecast.formatNowcastMessage({ kind: nowcastPoint.status });
+    meta.hidden = true;
+    detail.hidden = true;
+    list.replaceChildren();
+    return;
   }
-  if (!periods.length) return { message: '' };
-  const known = completePrecipitation(periods, now, until);
-  const maxProbability = Math.max(-Infinity, ...periods.map((p) => p.prob).filter(Number.isFinite));
-  return { message: known && maxProbability < 50
-    ? '☀ この先6時間は降水の可能性が低めです。'
-    : Number.isFinite(maxProbability) ? `☁ ${known ? 'この先' : '予報がある時間帯'}の降水確率は最大 ${percent(maxProbability)}。`
-      : 'この先の降水の見通しはデータなし。' };
+  const result = nowcastPoint.status === 'ready' && nowcastPoint.data
+    ? radarForecast.evaluateNowcastOutlook(nowcastPoint.data.frames, nowcastPoint.data.levels, now)
+    : { kind: 'unknown' };
+  soon.textContent = radarForecast.formatNowcastMessage(result);
+  const valid = result.kind !== 'unknown';
+  const issued = valid ? `（${radarForecast.formatNowcastTime(radarForecast.timestamp(result.basetime))}発表）` : '';
+  meta.innerHTML = `出典: <a href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener">気象庁 降水ナウキャスト</a>${issued}・1mm/h以上を「雨や雪」としています`;
+  meta.hidden = false;
+  if (!valid) {
+    detail.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  detail.hidden = false;
+  list.innerHTML = result.timeline.map((entry, i) => {
+    const time = radarForecast.formatNowcastTime(entry.valid);
+    const wet = entry.level.minMm >= radarForecast.NOWCAST_THRESHOLD_MM;
+    const bg = entry.level.color || 'transparent';
+    return `<li><span class="nowcast-time"><time>${time}</time>${i === 0 ? '<span class="nowcast-tag">現在</span>' : ''}</span><span class="nowcast-val${wet ? ' wet' : ''}"><i class="nowcast-swatch" style="background:${bg}" aria-hidden="true"></i><span>${esc(entry.level.label)}</span></span></li>`;
+  }).join('');
 }
 
 const chartX = (time, start) => ((time - start) / HOUR_MS + 0.5) * CHART_STEP;
@@ -1754,6 +1796,7 @@ function applyPlaceCache(p) {
   sourceAttempts = {};
   renderHeader();
   renderForecast();
+  resetNowcastPoint(p);
   renderWarnings();
   renderJmaForecast(state.jmaForecast);
   renderAmedas();
@@ -1898,7 +1941,7 @@ async function refresh(force = false, locate = true) {
       return;
     }
     if (state.view === 'radar' && p.geo) radar.center(p);
-    await refreshSources(p, WEATHER_SOURCES, force);
+    await Promise.all([refreshSources(p, WEATHER_SOURCES, force), refreshNowcastPoint(p, force)]);
   } finally {
     if (activeRefresh === request) {
       activeRefresh = null;
@@ -3301,6 +3344,7 @@ function boot() {
       updateForecastClock();
       refresh(false, 'auto');
       refreshVisibleWeather();
+      refreshNowcastPoint(currentPlace(), nowcastPoint.status === 'error');
       if (state.view === 'radar') radar.activate();
     } else radar.deactivate();
   });
@@ -3310,6 +3354,11 @@ function boot() {
     sourceRequests = {};
     radar.loading = false;
     radar.thunderLoading = false;
+    nowcastPoint.inFlight = null;
+    if (nowcastPoint.status === 'loading') {
+      nowcastPoint.status = 'error';
+      renderNowcastOutlook();
+    }
     $('refreshBtn').classList.remove('spin');
     for (const source of WEATHER_SOURCES) {
       if (state.sources[source] !== 'loading') continue;
@@ -3367,6 +3416,7 @@ function boot() {
     updateForecastClock();
     if (state.view === 'radar') radar.renderFrameTime();
     refreshVisibleWeather();
+    refreshNowcastPoint(currentPlace(), false);
   }, 60000);
 
   if (!ANDROID && 'serviceWorker' in navigator && location.protocol !== 'file:') {

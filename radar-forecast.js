@@ -3,6 +3,25 @@
 const radarForecast = (() => {
   const HOUR = 3600000;
   const MINUTE = 60000;
+  const NOWCAST_ZOOM = 10;
+  const NOWCAST_TILE_SIZE = 256;
+  const NOWCAST_THRESHOLD_MM = 1;
+  const NOWCAST_MAX_AGE_MS = 20 * MINUTE;
+  const NOWCAST_MAX_HORIZON_MS = 60 * MINUTE;
+  const NOWCAST_LEVELS = Object.freeze([
+    Object.freeze({ level: 0, minMm: 0, label: '降水なし', color: null }),
+    Object.freeze({ level: 1, minMm: 0, label: '0〜1mm/h未満', color: '#f2f2ff', rgb: Object.freeze([242, 242, 255]) }),
+    Object.freeze({ level: 2, minMm: 1, label: '1〜5mm/h', color: '#a0d2ff', rgb: Object.freeze([160, 210, 255]) }),
+    Object.freeze({ level: 3, minMm: 5, label: '5〜10mm/h', color: '#218cff', rgb: Object.freeze([33, 140, 255]) }),
+    Object.freeze({ level: 4, minMm: 10, label: '10〜20mm/h', color: '#0041ff', rgb: Object.freeze([0, 65, 255]) }),
+    Object.freeze({ level: 5, minMm: 20, label: '20〜30mm/h', color: '#faf500', rgb: Object.freeze([250, 245, 0]) }),
+    Object.freeze({ level: 6, minMm: 30, label: '30〜50mm/h', color: '#ff9900', rgb: Object.freeze([255, 153, 0]) }),
+    Object.freeze({ level: 7, minMm: 50, label: '50〜80mm/h', color: '#ff2800', rgb: Object.freeze([255, 40, 0]) }),
+    Object.freeze({ level: 8, minMm: 80, label: '80mm/h以上', color: '#b40068', rgb: Object.freeze([180, 0, 104]) }),
+  ]);
+  const NOWCAST_COLOR_MAP = new Map(
+    NOWCAST_LEVELS.slice(1).map((entry) => [(entry.rgb[0] << 16) | (entry.rgb[1] << 8) | entry.rgb[2], entry])
+  );
 
   function timestamp(value) {
     if (typeof value !== 'string' || !/^\d{14}$/.test(value)) return NaN;
@@ -100,7 +119,131 @@ const radarForecast = (() => {
     return age >= 0 && age <= 15 * MINUTE;
   }
 
-  return { timestamp, selectFrames, nowcastFrames, recentObservations, closestFrameIndex, jumpFrameIndex, isRecentObservation };
+  function isByte(value) {
+    return Number.isInteger(value) && value >= 0 && value <= 255;
+  }
+
+  function classifyNowcastPixel(r, g, b, a) {
+    if (!isByte(r) || !isByte(g) || !isByte(b) || !isByte(a)) return null;
+    if (a === 0) return NOWCAST_LEVELS[0];
+    if (a !== 255) return null;
+    return NOWCAST_COLOR_MAP.get((r << 16) | (g << 8) | b) ?? null;
+  }
+
+  function latLonToNowcastTile(lat, lon) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85.05112878 || Math.abs(lon) > 180) {
+      return null;
+    }
+    const n = 1 << NOWCAST_ZOOM;
+    const xFloat = ((lon + 180) / 360) * n;
+    const latRad = (lat * Math.PI) / 180;
+    const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+    const x = Math.min(n - 1, Math.max(0, Math.floor(xFloat)));
+    const y = Math.min(n - 1, Math.max(0, Math.floor(yFloat)));
+    const px = Math.min(NOWCAST_TILE_SIZE - 1, Math.max(0, Math.floor((xFloat - x) * NOWCAST_TILE_SIZE)));
+    const py = Math.min(NOWCAST_TILE_SIZE - 1, Math.max(0, Math.floor((yFloat - y) * NOWCAST_TILE_SIZE)));
+    return { z: NOWCAST_ZOOM, x, y, px, py };
+  }
+
+  function selectNowcastPointFrames(n1Entries, n2Entries) {
+    const latestN1 = nowcastFrames(n1Entries, 'hrpns').at(-1) ?? null;
+    const n2 = nowcastFrames(n2Entries, 'hrpns').filter((frame) => {
+      const lead = timestamp(frame.validtime) - timestamp(frame.basetime);
+      return lead >= 0 && lead <= NOWCAST_MAX_HORIZON_MS;
+    });
+    const combined = nowcastFrames([...(latestN1 ? [latestN1] : []), ...n2], 'hrpns');
+    return latestN1 ? combined.filter((frame) => frame.validtime >= latestN1.validtime) : combined;
+  }
+
+  function evaluateNowcastOutlook(frames, levels, now = Date.now()) {
+    if (!Array.isArray(frames) || !Array.isArray(levels) || !frames.length || frames.length !== levels.length || !Number.isFinite(now)) {
+      return { kind: 'unknown' };
+    }
+    const byValid = new Map();
+    let latestBase = -Infinity;
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i];
+      const base = timestamp(frame?.basetime);
+      const valid = timestamp(frame?.validtime);
+      if (!Number.isFinite(base) || !Number.isFinite(valid)) return { kind: 'unknown' };
+      if (base > latestBase) latestBase = base;
+      const entry = { frame, level: levels[i], base, valid };
+      const existing = byValid.get(valid);
+      if (!existing || base >= existing.base) byValid.set(valid, entry);
+    }
+    if (!Number.isFinite(latestBase) || now - latestBase > NOWCAST_MAX_AGE_MS) return { kind: 'unknown' };
+    const entries = [...byValid.values()].sort((a, b) => a.valid - b.valid);
+    let current = null;
+    for (const entry of entries) {
+      if (entry.valid <= now) current = entry;
+      else break;
+    }
+    if (!current) return { kind: 'unknown' };
+    const future = entries.filter((entry) => entry.valid > now && entry.valid <= now + NOWCAST_MAX_HORIZON_MS && entry.valid - entry.base <= NOWCAST_MAX_HORIZON_MS);
+    if (!future.length) return { kind: 'unknown' };
+    const timeline = [current, ...future];
+    if (timeline.some((entry) => !entry.level || typeof entry.level.minMm !== 'number')) return { kind: 'unknown' };
+    const basetime = timeline.reduce((latest, entry) => (entry.base > latest.base ? entry : latest)).frame.basetime;
+    const isWet = (level) => level.minMm >= NOWCAST_THRESHOLD_MM;
+    const baseResult = { basetime, current, future, timeline, thresholdMm: NOWCAST_THRESHOLD_MM };
+    if (!isWet(current.level)) {
+      const hit = future.find((entry) => isWet(entry.level));
+      if (hit) {
+        return {
+          kind: 'start',
+          ...baseResult,
+          targetTime: hit.valid,
+          targetValidtime: hit.frame.validtime,
+          minutesAfter: Math.max(1, Math.round((hit.valid - now) / MINUTE)),
+        };
+      }
+      const last = future.at(-1);
+      return { kind: 'none', ...baseResult, untilTime: last.valid, untilValidtime: last.frame.validtime };
+    }
+    const hit = future.find((entry) => !isWet(entry.level));
+    if (hit) {
+      return {
+        kind: 'stop',
+        ...baseResult,
+        targetTime: hit.valid,
+        targetValidtime: hit.frame.validtime,
+        minutesAfter: Math.max(1, Math.round((hit.valid - now) / MINUTE)),
+      };
+    }
+    const last = future.at(-1);
+    return { kind: 'continues', ...baseResult, untilTime: last.valid, untilValidtime: last.frame.validtime };
+  }
+
+  function formatNowcastTime(ms) {
+    if (!Number.isFinite(ms)) return '--:--';
+    const jst = new Date(ms + 9 * HOUR);
+    return `${String(jst.getUTCHours()).padStart(2, '0')}:${String(jst.getUTCMinutes()).padStart(2, '0')}`;
+  }
+
+  function formatNowcastMessage(result) {
+    switch (result?.kind) {
+      case 'outside':
+        return 'この地点は降水ナウキャストの対象外です（国外など）';
+      case 'loading':
+        return '雨雲の予測を読み込み中…';
+      case 'start':
+        return `${formatNowcastTime(result.targetTime)}（約${result.minutesAfter}分後）に雨や雪が降り出す見込み`;
+      case 'stop':
+        return `${formatNowcastTime(result.targetTime)}（約${result.minutesAfter}分後）に1mm/h未満になる見込み`;
+      case 'none':
+        return `${formatNowcastTime(result.untilTime)}まで、1mm/h以上の予測はありません`;
+      case 'continues':
+        return `${formatNowcastTime(result.untilTime)}まで、1mm/h以上の雨や雪が続く予測です`;
+      default:
+        return '雨雲の予測を取得できませんでした';
+    }
+  }
+
+  return {
+    timestamp, selectFrames, nowcastFrames, recentObservations, closestFrameIndex, jumpFrameIndex, isRecentObservation,
+    NOWCAST_THRESHOLD_MM, NOWCAST_LEVELS, classifyNowcastPixel, latLonToNowcastTile,
+    selectNowcastPointFrames, evaluateNowcastOutlook, formatNowcastTime, formatNowcastMessage,
+  };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = radarForecast;

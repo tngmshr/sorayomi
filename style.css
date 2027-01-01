@@ -202,9 +202,43 @@ main[data-view="radar"] #message { display: none; }
   background: rgba(255,255,255,.14); font-size: .875rem;
 }
 .rain-soon:empty { display: none; }
-.rain-15 { margin: 7px 0 0; font-size: .82rem; }
-.rain-15 strong { margin-inline-end: 5px; }
-.rain-later { margin: 0 0 8px; color: var(--sub); font-size: .85rem; }
+.rain-soon-meta {
+  margin: 5px 0 0;
+  font-size: .74rem;
+  line-height: 1.4;
+  color: #fff;
+}
+.rain-soon-meta a {
+  color: inherit;
+  text-decoration: underline;
+}
+.nowcast-detail .sec-title { margin-top: 4px; }
+.nowcast-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr));
+  gap: 2px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: .86rem;
+  font-variant-numeric: tabular-nums;
+}
+.nowcast-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+.nowcast-time { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; font-weight: 600; }
+.nowcast-tag { font-size: .72rem; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 1px 5px; border-radius: 999px; }
+.nowcast-val { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--sub); }
+.nowcast-val.wet { color: var(--text); font-weight: 700; }
+.nowcast-swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid var(--line); flex-shrink: 0; }
+.nowcast-note { margin: 8px 0 0; }
+.chart-note { margin: 6px 0 0; }
 .weather-cat { flex: 0 0 auto; width: clamp(106px, 35%, 132px); text-align: center; }
 .cat-illustration { display: block; width: 100%; height: auto; }
 #catArt { width: 96px; max-width: 100%; aspect-ratio: 112 / 104; margin: 0 auto; }
@@ -363,7 +397,7 @@ summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
 }
 :is(.hrow, .hhead) > span:nth-child(2) { text-align: center; }
 :is(.hrow, .hhead) > span:nth-child(n+3) { text-align: right; }
-.hourly-note { margin: 4px 0 0; font-size: .72rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hourly-note { margin: 4px 0 0; font-size: .72rem; line-height: 1.25; }
 
 #view-week {
   --week-row-h: clamp(54px, calc((100vh - var(--rows-top, 130px) - var(--tab-h) - env(safe-area-inset-bottom) - var(--rows-foot, 40px) - 4px) / 7), 84px);

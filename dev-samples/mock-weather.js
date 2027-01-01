@@ -49,7 +49,6 @@ function forecast(now, name = 'winter') {
   const at = Math.floor((jst - start) / HOUR);
   const pick = (key) => series[key][at];
   const quarter = Math.floor(jst / 900000) * 900000;
-  const quarters = Array.from({ length: 11 }, (_, i) => quarter + i * 900000);
   return {
     utc_offset_seconds: 32400, elevation: 35, timezone: 'Asia/Tokyo',
     current: {
@@ -70,10 +69,6 @@ function forecast(now, name = 'winter') {
       sunrise: date.map((d) => d + 'T06:47'), sunset: date.map((d) => d + 'T16:32'),
       sunshine_duration: date.map(() => 21000), uv_index_max: date.map(() => name === 'summer' ? 9.2 : 2.4),
       wind_speed_10m_max: date.map((_, i) => 5 + i), wind_gusts_10m_max: date.map((_, i) => (s.gust ?? 8) + i),
-    },
-    minutely_15: {
-      time: quarters.map(local), rain: quarters.map(() => 0), showers: quarters.map(() => 0),
-      snowfall: quarters.map(() => name === 'snow' ? 0.2 : 0),
     },
   };
 }
@@ -176,7 +171,7 @@ async function mockWeather(context, { now, scenario = 'winter', warning = false,
       const kind = p.match(/targetTimes_(N\d)\.json$/)?.[1];
       if (kind) return json(times[kind]);
       if (p.endsWith('/rasrf/targetTimes.json')) return json(times.rasrf);
-      if (p.endsWith('.png')) return route.fulfill({ body: rainTile, contentType: 'image/png' });
+      if (p.endsWith('.png')) return route.fulfill({ body: rainTile, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
     }
     unexpected.push(url.href);
     return route.abort();
