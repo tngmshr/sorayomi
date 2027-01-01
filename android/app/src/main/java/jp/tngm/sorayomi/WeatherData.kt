@@ -35,8 +35,7 @@ internal object WeatherData {
             "&timezone=auto&forecast_days=5&past_hours=24&forecast_hours=98&wind_speed_unit=ms" +
             "&current=temperature_2m,weather_code,is_day,rain,showers,snowfall,wind_speed_10m" +
             "&hourly=temperature_2m,weather_code,is_day,rain,showers,snowfall,precipitation_probability" +
-            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,rain_sum,showers_sum,snowfall_sum" +
-            "&minutely_15=rain,showers,snowfall&past_minutely_15=4&forecast_minutely_15=14")
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,rain_sum,showers_sum,snowfall_sum")
         return NativeForecast.downloaded(JSONObject(data))
     }
 
@@ -126,56 +125,29 @@ internal class NativeForecast(val data: JSONObject) {
         section?.timed { section.number("snowfall", it) }.orEmpty()
 
     fun radarBarChart(now: Instant): RadarBarChart {
-        val minutes = data.optJSONObject("minutely_15")
         val local = localTime(now)
         val pops = hourly.timed { hourly.number("precipitation_probability", it) }
         return radarChartBars(
             local,
-            rainSeries(minutes),
-            snowSeries(minutes),
             rainSeries(hourly),
             snowSeries(hourly),
             pops,
         )
     }
 
-    fun radarSummary(now: Instant): String {
+    fun threeHourMaxPop(now: Instant): Int? {
         val local = localTime(now)
         val windowEnd = local.plusHours(3)
-        val pops = hourly.timed { hourly.number("precipitation_probability", it) }
-        val maxPop = pops.asSequence()
+        return hourly.timed { hourly.number("precipitation_probability", it) }.asSequence()
             .filter { (end, _) -> end > local && periodStart(end, 60) < windowEnd }
             .map { it.value }
             .filter { it.isFinite() && it in 0.0..100.0 }
             .maxOrNull()
             ?.roundToInt()
-        val temps = mutableListOf<Double>()
-        current.optDouble("temperature_2m").takeIf(Double::isFinite)?.let(temps::add)
-        val hourlyTemps = hourly.timed { hourly.number("temperature_2m", it) }
-        hourlyTemps.asSequence()
-            .filter { (time, _) -> !time.isBefore(local.truncatedTo(ChronoUnit.HOURS)) && time <= windowEnd }
-            .map { it.value }
-            .filter(Double::isFinite)
-            .forEach(temps::add)
-        val cold = temps.any { it <= 2.0 }
-        val snowCodes = setOf(71, 73, 75, 77, 85, 86)
-        val hourlyCodes = hourly.timed { index -> hourlyWeatherCode(index) }
-        val hasSnowCode = currentWeatherCode() in snowCodes ||
-            hourlyCodes.asSequence()
-                .filter { (time, _) -> !time.isBefore(local.truncatedTo(ChronoUnit.HOURS)) && time <= windowEnd }
-                .any { it.value in snowCodes }
-        val snowLikely = cold || hasSnowCode
-        return rainTimeline(now).radarSummary(maxPop = maxPop, snowLikely = snowLikely, hours = 3)
     }
 
     fun rainTimeline(now: Instant): RainTimeline {
-        val minutes = data.optJSONObject("minutely_15")
         val local = localTime(now)
-        val fresh = widgetTime()?.let { local >= it && local < it.plusMinutes(30) } == true
-        val currentRain = rainAmount(current.optDouble("rain"), current.optDouble("showers")).takeIf { fresh }
-        val currentSnow = validAmount(current.optDouble("snowfall")).takeIf { fresh }
-        val snowNow = (currentSnow ?: 0.0) > 0
-        val snow = rainTimeline(local, snowSeries(minutes), snowSeries(hourly), wetNow = false).bars
         val windowEnd = local.plusHours(14)
         val maxProbability = hourly.timed { hourly.number("precipitation_probability", it) }.asSequence()
             .filter { (end, _) -> end > local && periodStart(end, 60) < windowEnd }
@@ -183,14 +155,7 @@ internal class NativeForecast(val data: JSONObject) {
             .filter { it.isFinite() && it in 0.0..100.0 }
             .maxOrNull()
             ?.roundToInt()
-        return rainTimeline(local, rainSeries(minutes), rainSeries(hourly), wetNow = (currentRain ?: 0.0) >= 0.1)
-            .copy(
-                snow = snow,
-                snowNow = snowNow,
-                currentRainKnown = currentRain != null,
-                currentSnowKnown = currentSnow != null,
-                maxProbability = maxProbability,
-            )
+        return rainTimeline(local, rainSeries(hourly), snowSeries(hourly), maxProbability)
     }
 
     fun smallWeather(now: Instant): SmallWeather {
@@ -213,12 +178,13 @@ internal class NativeForecast(val data: JSONObject) {
             currentWeatherCode(), current.optInt("is_day", 1) != 0)
     }
 
-    fun tomorrowUmbrella(now: Instant): String? {
+    fun tomorrowUmbrella(placeName: String, now: Instant): WeatherNotice? {
         val index = todayIndex(localTime(now).toLocalDate().plusDays(1).toString()) ?: return null
         val rain = rainAmount(daily.number("rain_sum", index), daily.number("showers_sum", index))
         val snow = validAmount(daily.number("snowfall_sum", index))
         val probability = daily.number("precipitation_probability_max", index)
-        return tomorrowUmbrellaMessage(rain, snow, probability)
+        val body = tomorrowUmbrellaMessage(rain, snow, probability) ?: return null
+        return WeatherNotice(tomorrowUmbrellaTitle(placeName, probability), body)
     }
 
     fun widgetWeatherKnown(): Boolean = current.optInt("weather_code", -1) >= 0
@@ -312,7 +278,7 @@ internal class NativeForecast(val data: JSONObject) {
                 if (current.isNull(field)) previous.current.opt(field)?.let { current.put(field, it) }
             }
         }
-        for (section in listOf("hourly", "daily", "minutely_15")) {
+        for (section in listOf("hourly", "daily")) {
             val fresh = merged.optJSONObject(section) ?: continue
             val old = previous.data.optJSONObject(section) ?: continue
             val times = fresh.optJSONArray("time") ?: continue
@@ -341,7 +307,6 @@ internal class NativeForecast(val data: JSONObject) {
                 "hourly" to listOf("rain", "showers", "snowfall", "temperature_2m", "weather_code", "is_day", "precipitation_probability"),
                 "daily" to (listOf("rain_sum", "showers_sum", "weather_code", "temperature_2m_max", "temperature_2m_min", "precipitation_probability_max") +
                     listOf("snowfall_sum").filter { forecast.daily.has(it) }),
-                "minutely_15" to listOf("rain", "showers", "snowfall"),
             )) {
                 val values = data.getJSONObject(section)
                 val times = values.getJSONArray("time")

@@ -322,7 +322,7 @@ internal object AdvancedWidgets {
                             radar != null && isWidgetStale(nowMs, radar.at) -> "雨雲画像が古くなっています"
                             else -> null
                         }
-                        renderRain(themed, checkNotNull(chartSize), views, radar, forecast, mood,
+                        renderRain(themed, checkNotNull(chartSize), views, place, radar, forecast, mood,
                             state.showCat, radarStatus ?: status, open, now, quality, maxPixels, bitmapCache)
                     }
                     WidgetKind.SMALL, WidgetKind.WIDE -> renderSmall(views, forecast, mood.takeIf { appearance.cat },
@@ -565,6 +565,7 @@ internal object AdvancedWidgets {
         context: Context,
         size: SizeF,
         views: RemoteViews,
+        place: WeatherPlace?,
         radar: WidgetRadar.Cached?,
         forecast: NativeForecast?,
         mood: WeatherCat?,
@@ -581,9 +582,22 @@ internal object AdvancedWidgets {
         val hasMap = rawMap != null
         views.setViewVisibility(R.id.widget_map_column, if (hasMap) View.VISIBLE else View.GONE)
 
-        val summary = status ?: forecast?.radarSummary(now) ?: WidgetGraphics.weatherLine(mood)
+        val nowcastOutlook = if (place != null && isNowcastSupported(place)) {
+            evaluateNowcastCache(radar?.nowcast, place.key, now.toEpochMilli())
+        } else {
+            NowcastOutlook(NowcastKind.OUTSIDE)
+        }
+        val summary = status ?: formatNowcastWidgetSummary(nowcastOutlook, forecast?.threeHourMaxPop(now))
+        val description = if (status == null && nowcastOutlook.basetimeMs != null &&
+            nowcastOutlook.kind in setOf(NowcastKind.START, NowcastKind.STOP, NowcastKind.NONE, NowcastKind.CONTINUES)
+        ) {
+            "$summary（気象庁 降水ナウキャスト ${formatNowcastTime(nowcastOutlook.basetimeMs)}発表）"
+        } else {
+            summary
+        }
         views.setTextViewText(R.id.widget_weather_line, summary)
-        views.setTextViewTextSize(R.id.widget_weather_line, TypedValue.COMPLEX_UNIT_SP, if (showGraph) 15f else 13f)
+        views.setContentDescription(R.id.widget_weather_line, description)
+        views.setTextViewTextSize(R.id.widget_weather_line, TypedValue.COMPLEX_UNIT_SP, if (showGraph) 14f else 13f)
         renderCat(views, if (showCat) mood else null)
 
         if (rawMap != null) {
@@ -631,7 +645,7 @@ internal object AdvancedWidgets {
                     chart.bars.all { it.rainRate == null && it.snowRate == null } -> "降水データなし"
                     chart.bars.any { (it.snowRate ?: 0.0) >= 0.05 } -> "1時間前から3時間後までの雨と雪の棒グラフ"
                     chart.bars.any { (it.rainRate ?: 0.0) >= 0.05 } -> "1時間前から3時間後までの雨量の棒グラフ"
-                    else -> "1時間前から3時間後まで降水なし"
+                    else -> "1時間前から3時間後まで降水量は0"
                 },
             )
         }
@@ -666,7 +680,7 @@ internal object AdvancedWidgets {
                 WidgetGraphics.rainTimeline(context, graphWidth, graphHeight, timeline, quality, maxPixels)
             }
             views.setImageViewBitmap(R.id.widget_rain_timeline, bmp)
-            views.setContentDescription(R.id.widget_rain_timeline, "これから2時間とその先12時間の雨量・雪量。棒が高いほど強く、斜線は欠測")
+            views.setContentDescription(R.id.widget_rain_timeline, "この先14時間の時間別雨量・雪量。棒が高いほど強く、斜線は欠測")
         }
     }
 }

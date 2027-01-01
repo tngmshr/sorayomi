@@ -89,11 +89,17 @@ internal object WeatherNotifications {
     const val UMBRELLA = "umbrella"
 
     fun createChannels(context: Context) {
+        val rainChannel = NotificationChannel(RAIN, "1時間以内に雨・雪", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "気象庁 降水ナウキャストで60分以内に1mm/h以上の予測があるときに通知"
+        }
+        val umbrellaChannel = NotificationChannel(UMBRELLA, "明日の降水確率（夕方）", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "明日の降水確率が最大70%以上のとき夕方に通知（Open-Meteo の数値予報）"
+        }
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
             NotificationChannel(WARNINGS, "警報・注意報", NotificationManager.IMPORTANCE_HIGH),
-            NotificationChannel(RAIN, "1時間以内に雨・雪", NotificationManager.IMPORTANCE_DEFAULT),
+            rainChannel,
             NotificationChannel(MORNING, "朝の天気", NotificationManager.IMPORTANCE_DEFAULT),
-            NotificationChannel(UMBRELLA, "明日は傘が必要", NotificationManager.IMPORTANCE_DEFAULT),
+            umbrellaChannel,
         ))
     }
 
@@ -165,22 +171,27 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         val targets = if (morningOnly) emptyList() else AdvancedWidgets.targets(context)
         if (widgetId != -1) {
             val target = targets.firstOrNull { it.id == widgetId } ?: return Result.success()
-            val updated = refreshWidgets(targets.filter { it.place.key == target.place.key }, emptyMap(), forceRadar)
+            val updated = refreshWidgets(targets.filter { it.place.key == target.place.key }, emptyMap(), emptyMap(), forceRadar)
             return if (retry(!updated)) Result.retry() else Result.success()
         }
         val place = state.place
         val settings = state.settings
         WeatherNotifications.createChannels(context)
-        val rain = !morningOnly && place != null && settings.rain && rainAllowed(place)
+        val rain = !morningOnly && place != null && settings.rain && rainAllowed(place) && isNowcastSupported(place)
         val morning = morningDate(settings) != null && WeatherNotifications.allowed(context, WeatherNotifications.MORNING)
         val umbrella = !morningOnly && umbrellaDate(settings) != null && WeatherNotifications.allowed(context, WeatherNotifications.UMBRELLA)
-        val forecast = if (place != null && (rain || morning || umbrella)) downloadForecast(place) else null
-        var failed = forecast != null && forecast.forecast == null
-        if (place != null && forecast?.forecast != null) refreshDefault(place, forecast.forecast, rain, morning, umbrella)
+        // 通信はロックの外で先に済ませる
+        val nowcast = if (rain) downloadNowcast(place) else null
+        val forecast = if (place != null && (morning || umbrella)) downloadForecast(place) else null
+        var failed = (forecast != null && forecast.forecast == null) || (rain && nowcast == null)
+        if (place != null && (rain || forecast?.forecast != null)) {
+            refreshDefault(place, forecast?.forecast, nowcast, rain, morning, umbrella)
+        }
         val warnNotification = !morningOnly && settings.warnings && WeatherNotifications.allowed(context, WeatherNotifications.WARNINGS)
         if (place != null && warnNotification && !refreshWarnings(place)) failed = true
         val alreadyFetched = if (place != null && forecast != null) mapOf(place.key to forecast) else emptyMap()
-        if (!refreshWidgets(targets, alreadyFetched, forceRadar)) failed = true
+        val alreadyFetchedNowcast = if (place != null && nowcast != null) mapOf(place.key to nowcast) else emptyMap()
+        if (!refreshWidgets(targets, alreadyFetched, alreadyFetchedNowcast, forceRadar)) failed = true
         if (retry(failed) && (!morningOnly || morningDate(state.settings) != null)) return Result.retry()
         if (morningOnly) synchronized(WeatherState.lock) {
             if (!isStopped && state.place != null && state.settings.morning) {
@@ -210,7 +221,15 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         return ForecastDownload(requested, System.currentTimeMillis(), forecast)
     }
 
-    private fun refreshWidgets(targets: List<WidgetTarget>, fetched: Map<String, ForecastDownload>, forceRadar: Boolean): Boolean {
+    private fun downloadNowcast(place: WeatherPlace): NowcastCache? =
+        if (online) runCatching { NowcastClient.fetch(place) }.getOrNull() else null
+
+    private fun refreshWidgets(
+        targets: List<WidgetTarget>,
+        fetched: Map<String, ForecastDownload>,
+        fetchedNowcast: Map<String, NowcastCache>,
+        forceRadar: Boolean,
+    ): Boolean {
         val context = applicationContext
         val places = WidgetPlaces(context)
         var success = true
@@ -244,7 +263,7 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
             }
             val radar = widgets.filter { it.kind == WidgetKind.RAIN && places.place(it.id)?.key == key }
             if (radar.isNotEmpty() && !isStopped) {
-                if (!WidgetRadar.refresh(context, place, forceRadar, online)) success = false
+                if (!WidgetRadar.refresh(context, place, forceRadar, online, fetchedNowcast[key])) success = false
                 synchronized(WeatherState.lock) {
                     if (isStopped) return false
                     for (widget in radar) if (places.place(widget.id)?.key == key) AdvancedWidgets.render(context, widget.id)
@@ -260,34 +279,44 @@ class WeatherWorker(context: Context, params: WorkerParameters) : Worker(context
         return success
     }
 
-    private fun refreshDefault(place: WeatherPlace, forecast: NativeForecast, rain: Boolean, morning: Boolean, umbrella: Boolean) {
+    private fun refreshDefault(
+        place: WeatherPlace,
+        forecast: NativeForecast?,
+        nowcast: NowcastCache?,
+        rain: Boolean,
+        morning: Boolean,
+        umbrella: Boolean,
+    ) {
         val now = Instant.now()
         synchronized(WeatherState.lock) {
             val current = state.place
             if (isStopped || current?.key != place.key) return
             val settings = state.settings
-            if (rain && settings.rain && rainAllowed(place)) {
-                val text = forecast.rainTimeline(now).rainNotice()
-                if (text != null && WeatherNotifications.send(applicationContext, WeatherNotifications.RAIN, 2,
-                        rainNoticeTitle(current.name, text), text, tag = rainSentKey(place.key))) {
+            if (rain && settings.rain && rainAllowed(current) && nowcast != null) {
+                val outlook = evaluateNowcastCache(nowcast, current.key, now.toEpochMilli())
+                val notice = nowcastRainNotification(current.name, outlook)
+                if (notice != null && WeatherNotifications.send(applicationContext, WeatherNotifications.RAIN, 2,
+                        notice.title, notice.body, tag = rainSentKey(place.key))) {
                     val sent = now.toEpochMilli()
                     prefs.edit().putLong("rainSent", sent).putLong(rainSentKey(place.key), sent).apply()
                 }
             }
-            val date = if (morning) morningDate(settings) else null
-            if (date != null) {
-                val text = runCatching { forecast.todayText(now, remaining = false) }.getOrNull()
-                if (text != null && WeatherNotifications.send(applicationContext, WeatherNotifications.MORNING, 3,
-                        "${current.name}の今日の天気", text)) {
-                    prefs.edit().putString("morningDate", date).apply()
+            if (forecast != null) {
+                val date = if (morning) morningDate(settings) else null
+                if (date != null) {
+                    val text = runCatching { forecast.todayText(now, remaining = false) }.getOrNull()
+                    if (text != null && WeatherNotifications.send(applicationContext, WeatherNotifications.MORNING, 3,
+                            "${current.name}の今日の天気", text)) {
+                        prefs.edit().putString("morningDate", date).apply()
+                    }
                 }
-            }
-            val evening = if (umbrella) umbrellaDate(settings) else null
-            if (evening != null) {
-                val text = forecast.tomorrowUmbrella(now)
-                if (text != null && WeatherNotifications.send(applicationContext, WeatherNotifications.UMBRELLA, 4,
-                        "${current.name}は明日、傘が必要", text)) {
-                    prefs.edit().putString("umbrellaDate", evening).apply()
+                val evening = if (umbrella) umbrellaDate(settings) else null
+                if (evening != null) {
+                    val notice = forecast.tomorrowUmbrella(current.name, now)
+                    if (notice != null && WeatherNotifications.send(applicationContext, WeatherNotifications.UMBRELLA, 4,
+                            notice.title, notice.body)) {
+                        prefs.edit().putString("umbrellaDate", evening).apply()
+                    }
                 }
             }
         }

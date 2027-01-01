@@ -623,9 +623,7 @@ internal object WidgetGraphics {
             val baseline = height - 13.5f
             val leftMargin = if (!showYAxis) 2f else maxOf(24f, text.measureText("${formatScaleTick(scale.top)}$scaleUnit") + 5f)
             val available = (width - leftMargin - 4f).coerceAtLeast(60f)
-            val divider = available * 0.39f
-            fun position(minute: Int): Float = leftMargin + if (minute <= 120) divider * minute / 120f
-                else divider + (available - divider) * (minute - 120) / 720f
+            fun position(minute: Int): Float = leftMargin + available * minute / 840f
 
             paint.color = grid
             paint.strokeWidth = 1.0f
@@ -635,15 +633,14 @@ internal object WidgetGraphics {
                 if (baseline - top >= 14f) {
                     val maxPop = timeline.maxProbability
                     val message = if (maxPop != null && maxPop >= 50) {
-                        "雨量・雪量の予報は0"
+                        "降水量 0・確率 最大${maxPop}%"
                     } else {
-                        "雨・雪の予報なし"
+                        "降水量 0（14時間）"
                     }
                     text.textAlign = Paint.Align.CENTER
                     canvas.drawText(message, leftMargin + available / 2f, (top + baseline) / 2f + 3.5f, text)
                 }
             } else {
-                canvas.drawLine(position(120), top, position(120), baseline, paint)
                 val ticksToDraw = if (!showYAxis) emptyList() else if (baseline - top >= 20f) scale.ticks else listOf(scale.top)
                 text.textAlign = Paint.Align.RIGHT
                 for (tick in ticksToDraw) {
@@ -720,18 +717,6 @@ internal object WidgetGraphics {
                 canvas.drawText(label, x, height - 2f, text)
             }
         }
-    }
-
-    fun weatherLine(cat: WeatherCat?): String = when (cat) {
-        WeatherCat.SUNNY -> "晴れ間がありそう"
-        WeatherCat.CLOUDY -> "雲が広がりそう"
-        WeatherCat.RAIN -> "雨の空。傘を忘れずに"
-        WeatherCat.SNOW -> "雪の空。足元に気をつけて"
-        WeatherCat.STORM -> "荒れた天気に気をつけて"
-        WeatherCat.HOT -> "暑い日。こまめに水分を"
-        WeatherCat.COLD -> "寒い日。暖かい服装で"
-        WeatherCat.NIGHT -> "夜の空模様をチェック"
-        null -> "天気の情報がありません"
     }
 
     private fun textPaint(color: Int, size: Float, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {

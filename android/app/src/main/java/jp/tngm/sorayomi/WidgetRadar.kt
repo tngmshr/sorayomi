@@ -45,7 +45,13 @@ internal object WidgetRadar {
 
     private val imageLock = Any()
 
-    data class Cached(val current: Bitmap?, val at: Long, val observedAt: Long, val failed: Boolean)
+    data class Cached(
+        val current: Bitmap?,
+        val at: Long,
+        val observedAt: Long,
+        val failed: Boolean,
+        val nowcast: NowcastCache? = null,
+    )
 
     fun supported(place: WeatherPlace) = place.lat in 20.0..48.0 && place.lon in 122.0..155.0
 
@@ -54,12 +60,14 @@ internal object WidgetRadar {
         val at = prefs.getLong(place.key, 0)
         val observed = prefs.getLong("${place.key}:observed", 0)
         val failed = prefs.getBoolean("${place.key}:failed", false)
+        val nowcast = decodeNowcastCache(prefs.getString("${place.key}:nowcast", null))
         val current = readImage(mapFile(context, place))
         Cached(
             current,
             if (current != null && observed > 0) at else 0L,
             if (current != null) observed else 0L,
             failed,
+            nowcast,
         )
     }
 
@@ -76,23 +84,61 @@ internal object WidgetRadar {
 
     // false は通信や取得に失敗した場合。制限中・対象外は再試行不要。
     @Synchronized
-    fun refresh(context: Context, place: WeatherPlace, force: Boolean, online: Boolean): Boolean {
+    fun refresh(
+        context: Context,
+        place: WeatherPlace,
+        force: Boolean,
+        online: Boolean,
+        prefetchedNowcast: NowcastCache? = null,
+    ): Boolean {
         if (!supported(place)) return true
         val prefs = prefs(context)
         val key = place.key
         val now = System.currentTimeMillis()
+        if (prefetchedNowcast != null && prefetchedNowcast.placeKey == key) {
+            synchronized(imageLock) {
+                prefs.edit().putString("$key:nowcast", encodeNowcastCache(prefetchedNowcast)).apply()
+            }
+        } else if (!isNowcastSupported(place)) {
+            synchronized(imageLock) {
+                prefs.edit().remove("$key:nowcast").apply()
+            }
+        }
         val at = prefs.getLong(key, 0)
         val hasCache = prefs.contains("$key:observed") && mapFile(context, place).baseFile.isFile
-        if (!shouldRefreshRadar(now, at, force, prefs.getBoolean("$key:failed", false), hasCache)) return true
+        if (!shouldRefreshRadar(now, at, force, prefs.getBoolean("$key:failed", false), hasCache)) {
+            val savedNowcast = decodeNowcastCache(prefs.getString("$key:nowcast", null))
+            val needsNowcast = prefetchedNowcast == null && isNowcastSupported(place) && online && (
+                savedNowcast == null ||
+                    savedNowcast.placeKey != key ||
+                    now - savedNowcast.basetimeMs !in 0L until NOWCAST_REFRESH_INTERVAL_MS
+                )
+            if (needsNowcast) {
+                val fresh = NowcastClient.fetch(place)
+                if (fresh != null) {
+                    synchronized(imageLock) {
+                        prefs.edit().putString("$key:nowcast", encodeNowcastCache(fresh)).apply()
+                    }
+                }
+            }
+            return true
+        }
 
         return runCatching {
             if (!online) throw IOException("通信できません")
-            val frame = radarFrames(JSONArray(WeatherData.get("$NOWCAST/targetTimes_N1.json")), "hrpns")
+            val n1Json = JSONArray(WeatherData.get("$NOWCAST/targetTimes_N1.json"))
+            val frame = radarFrames(n1Json, "hrpns")
                 .filter { it.baseTime == it.validTime }
                 .maxByOrNull { it.validTime }
                 ?: throw IOException("雨雲の観測時刻がありません")
             if (now - frame.validTime.toEpochMilli() !in -widgetRadarRefreshInterval..TimeUnit.HOURS.toMillis(2)) {
                 throw IOException("雨雲の観測時刻が有効範囲外です")
+            }
+
+            val nowcast = when {
+                prefetchedNowcast != null && prefetchedNowcast.placeKey == key -> prefetchedNowcast
+                isNowcastSupported(place) -> runCatching { NowcastClient.fetch(place, prefetchedN1 = n1Json) }.getOrNull()
+                else -> null
             }
 
             val base = loadOrBuildBasemap(context, place)
@@ -104,13 +150,16 @@ internal object WidgetRadar {
                     val saved = System.currentTimeMillis()
                     synchronized(imageLock) {
                         writeImage(mapFile(context, place), output)
-                        prefs.edit()
+                        val editor = prefs.edit()
                             .putLong(key, saved)
                             .putLong("$key:observed", frame.validTime.toEpochMilli())
                             .putBoolean("$key:failed", false)
                             .remove("$key:stripAt")
                             .remove("$key:stripFailed")
-                            .apply()
+                        if (nowcast != null) {
+                            editor.putString("$key:nowcast", encodeNowcastCache(nowcast))
+                        }
+                        editor.apply()
                     }
                 } finally {
                     output.recycle()
